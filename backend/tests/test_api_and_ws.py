@@ -169,3 +169,171 @@ def test_ws_stage_and_control_event_forwarding(client: TestClient) -> None:
             ws_control.send_json({"type": "speech.interrupt", "payload": {}})
             stage_interrupt = ws_stage.receive_json()
             assert stage_interrupt["type"] == "speech.interrupt"
+
+
+def test_phase2_stage_controls_and_tts_rest_routes(tmp_path: Path) -> None:
+    from app.stage.debug_audio import build_vowel_demo_wav
+    from app.tts.engines import SynthesizedAudio
+
+    app = create_app(
+        config_path=tmp_path / "absent_config.yaml",
+        project_root=PROJECT_ROOT,
+    )
+    demo_wav = build_vowel_demo_wav()[:8192]
+
+    class _StubSynthesizer:
+        primary_engine = "gpt_sovits"
+        fallback_engine = "edge_tts"
+        active_engine = "edge_tts"
+        fallback_active = True
+        last_error = "GPT-SoVITS ref audio missing (test stub)"
+
+        async def synthesize(self, text: str, *, expression: str = "normal") -> SynthesizedAudio:
+            del text, expression
+            return SynthesizedAudio(
+                audio_bytes=demo_wav,
+                content_type="audio/wav",
+                media_ext="wav",
+                engine="edge_tts",
+                fallback_active=True,
+                duration_ms=420,
+            )
+
+        async def close(self) -> None:
+            return None
+
+    app.state.tts_manager.synthesizer = _StubSynthesizer()
+
+    with TestClient(app) as client:
+        # TTS status & health telemetry
+        status_resp = client.get("/api/tts/status")
+        assert status_resp.status_code == 200
+        status_data = status_resp.json()
+        assert status_data["active_engine"] == "edge_tts"
+        assert status_data["fallback_active"] is True
+        assert status_data["queue_size"] == 0
+
+        with client.websocket_connect("/ws/stage") as ws_stage:
+            initial_snap = ws_stage.receive_json()
+            assert initial_snap["type"] == "stage.snapshot"
+            assert initial_snap["payload"]["scene"]["theme_id"] == "cyber_lab"
+
+            with client.websocket_connect("/ws/control") as ws_control:
+                _ = ws_control.receive_json()  # stage.snapshot
+                ctrl_tel = ws_control.receive_json()
+                assert ctrl_tel["type"] == "control.telemetry"
+                assert ctrl_tel["payload"]["tts_engine"] == "edge_tts"
+                assert ctrl_tel["payload"]["tts_fallback_active"] is True
+                assert ctrl_tel["payload"]["tts_queue_size"] == 0
+
+                # Scene theme + lighting + particles + whiteboard + bgm + sfx + gift_fx
+                ws_control.send_json({"type": "stage.scene", "payload": {"theme_id": "starry_observatory"}})
+                assert ws_stage.receive_json()["payload"]["theme_id"] == "starry_observatory"
+
+                ws_control.send_json(
+                    {
+                        "type": "stage.lighting",
+                        "payload": {"tint_hex": "#ec4899", "intensity": 0.65, "mood": "neon"},
+                    }
+                )
+                lighting_msg = ws_stage.receive_json()
+                assert lighting_msg["type"] == "stage.lighting"
+                assert lighting_msg["payload"]["tint_hex"] == "#ec4899"
+                assert lighting_msg["payload"]["mood"] == "neon"
+
+                ws_control.send_json(
+                    {"type": "stage.particles", "payload": {"preset": "sakura", "density": 0.75}}
+                )
+                particles_msg = ws_stage.receive_json()
+                assert particles_msg["type"] == "stage.particles"
+                assert particles_msg["payload"]["preset"] == "sakura"
+
+                ws_control.send_json(
+                    {
+                        "type": "stage.whiteboard",
+                        "payload": {
+                            "visible": True,
+                            "title": "KV Cache 原理",
+                            "bullets": ["缓存历史 K/V 向量", "将 O(n^2) 降为增量计算"],
+                            "footer": "Phase 2 科普白板",
+                        },
+                    }
+                )
+                wb_msg = ws_stage.receive_json()
+                assert wb_msg["type"] == "stage.whiteboard"
+                assert wb_msg["payload"]["visible"] is True
+                assert len(wb_msg["payload"]["bullets"]) == 2
+
+                ws_control.send_json(
+                    {"type": "stage.bgm", "payload": {"track_name": "builtin:lofi_lab", "volume": 0.4}}
+                )
+                bgm_msg = ws_stage.receive_json()
+                assert bgm_msg["type"] == "stage.bgm"
+                assert bgm_msg["payload"]["track_name"] == "builtin:lofi_lab"
+
+                ws_control.send_json(
+                    {"type": "stage.sfx", "payload": {"sfx_name": "builtin:sparkle", "volume": 0.9}}
+                )
+                sfx_msg = ws_stage.receive_json()
+                assert sfx_msg["type"] == "stage.sfx"
+                assert sfx_msg["payload"]["sfx_name"] == "builtin:sparkle"
+
+                ws_control.send_json(
+                    {
+                        "type": "stage.gift_fx",
+                        "payload": {
+                            "user": "极客观测员",
+                            "gift_name": "小电视飞船",
+                            "count": 2,
+                            "tier": "large",
+                        },
+                    }
+                )
+                gift_msg = ws_stage.receive_json()
+                assert gift_msg["type"] == "stage.gift_fx"
+                assert gift_msg["payload"]["user"] == "极客观测员"
+                assert gift_msg["payload"]["tier"] == "large"
+
+                # Speak tagged multi-sentence text via REST API
+                speak_resp = client.post(
+                    "/api/tts/speak",
+                    json={
+                        "text": "[star_eyes][lean_in] 欢迎来到星空观测台！[happy][nod] 我们来做个实验。",
+                    },
+                )
+                assert speak_resp.status_code == 200
+                speak_data = speak_resp.json()
+                assert speak_data["accepted"] is True
+                assert speak_data["segment_count"] == 2
+                assert speak_data["segments"][0]["expression"] == "star_eyes"
+                assert speak_data["segments"][0]["motion"] == "lean_in"
+                assert speak_data["segments"][1]["expression"] == "happy"
+                assert speak_data["segments"][1]["motion"] == "nod"
+
+                first_enqueue = ws_stage.receive_json()
+                assert first_enqueue["type"] == "speech.enqueue"
+                first_audio_url = first_enqueue["payload"]["audio_url"]
+                assert first_audio_url.startswith("/api/tts/audio/")
+
+                # Fetch generated audio before finishing playback
+                audio_resp = client.get(first_audio_url)
+                assert audio_resp.status_code == 200
+                assert audio_resp.content == demo_wav
+
+                # Acknowledge speech.finished -> should clean up cached audio clip
+                ws_stage.send_json(
+                    {
+                        "type": "speech.finished",
+                        "payload": {"utterance_id": first_enqueue["payload"]["utterance_id"]},
+                    }
+                )
+                second_enqueue = ws_stage.receive_json()
+                assert second_enqueue["type"] == "speech.enqueue"
+                assert client.get(first_audio_url).status_code == 404
+
+                # Interrupt remaining queue via REST
+                int_resp = client.post("/api/tts/interrupt", json={"reason": "test_stop"})
+                assert int_resp.status_code == 200
+                assert int_resp.json()["interrupted"] is True
+                assert ws_stage.receive_json()["type"] == "speech.interrupt"
+

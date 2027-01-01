@@ -2,7 +2,7 @@
 
 面向 **B站直播（OBS 单浏览器源）** 与 **本地模拟沙盒** 的高度自主 AI Live2D 主播框架。模型表演、舞台布景、科普白板、看屏解说、弹幕问答与暖场节奏均由 AI 自主驱动，人类仅需开关播或偶尔通过极简指挥台（支持手机局域网遥控）下达高层指令。
 
-> 当前状态：**Phase 1（工程底座 + Live2D 舞台核心渲染与程序化动作）已完成并验证通过**，下一阶段将进入 Phase 2（GPT-SoVITS v2 + Edge-TTS 流式分句队列 + 结构化全能舞台）。详细决策与阶段日志见 [`DEVLOG.md`](./DEVLOG.md) 与 [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)。
+> 当前状态：**Phase 2（GPT-SoVITS v2 + Edge-TTS 兜底语音合成流水线 + 结构化全能舞台）已完成并验证通过**，下一阶段将进入 Phase 3（多槽位 LLM + 前台/导播双环路自主引擎 + 强合规三层风控与预算限流 + 联网搜索 + SQLite 持久记忆）。详细决策与阶段日志见 [`DEVLOG.md`](./DEVLOG.md) 与 [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)。
 
 ---
 
@@ -150,8 +150,8 @@ ai-live2d-liver/
 | :--- | :--- | :--- |
 | **Phase 0** | 需求对齐、技术架构定稿、标准项目目录、`README.md` / `DEVLOG.md` / `docs/ARCHITECTURE.md` 与配置模板 | ✅ 已完成 |
 | **Phase 1** | FastAPI + React/Vite/PixiJS 底座、`/stage` 渲染 `model_gemini`、程序化动作、8 表情与五元音口型测试、一键启动脚本 | ✅ 已完成 |
-| **Phase 2** | GPT-SoVITS v2（情绪参考音频）+ Edge-TTS 兜底流式分句队列 + 结构化全能舞台（主题场景/光效/粒子/白板/BGM/音效） | 🔜 下一阶段 |
-| **Phase 3** | 多槽位 LLM 适配 + 前台/导播双环路引擎 + 强合规三层风控与预算限流 + 联网搜索 + SQLite 持久记忆 | ⏳ 待开始 |
+| **Phase 2** | GPT-SoVITS v2（情绪参考音频）+ Edge-TTS 兜底流式分句队列 + 结构化全能舞台（主题场景/光效/粒子/白板/BGM/音效） | ✅ 已完成 |
+| **Phase 3** | 多槽位 LLM 适配 + 前台/导播双环路引擎 + 强合规三层风控与预算限流 + 联网搜索 + SQLite 持久记忆 | 🔜 下一阶段 |
 | **Phase 4** | `/control` 极简指挥台（含手机局域网遥控与模拟沙盒）+ B站 Web/OpenLive 全事件双适配与优先级调度 | ⏳ 待开始 |
 | **Phase 5** | Windows 屏幕/窗口采集 + 帧差节流视觉感知 + 舞台内置「投影大屏」与纯透明双模式 | ⏳ 待开始 |
 | **Phase 6** | 在线热配置编辑、长时间无人值守压测自愈、OBS 音频/画面开播指南与交付收口 | ⏳ 待开始 |

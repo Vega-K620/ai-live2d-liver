@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Camera,
@@ -19,18 +19,29 @@ import {
   EXPRESSION_META_LIST,
   GAZE_META_LIST,
   MOTION_META_LIST,
+  type AssetsManifest,
+  type BgmState,
   type CameraPreset,
   type ConfigSummary,
   type ControlLogEntry,
   type ControlTelemetry,
   type ExpressionKey,
   type GazeTarget,
+  type LightingState,
   type LipSyncMode,
   type ModelManifest,
   type MotionKey,
+  type ParticlesState,
+  type SceneState,
   type StageSnapshot,
+  type TtsEngineName,
+  type WhiteboardState,
 } from '../shared/protocol';
 import { ReconnectingWsClient, type WsConnectionStatus } from '../shared/wsClient';
+import { AudioMixerCard } from './AudioMixerCard';
+import { StageAtmosphereCard } from './StageAtmosphereCard';
+import { TtsControlCard, formatTtsEngineLabel } from './TtsControlCard';
+import { GiftFxControlCard, WhiteboardControlCard } from './WhiteboardGiftCard';
 import './ControlPage.css';
 
 interface UploadedClip {
@@ -39,6 +50,36 @@ interface UploadedClip {
   filename: string;
   size_bytes: number;
 }
+
+const DEFAULT_SCENE: SceneState = {
+  theme_id: 'cyber_lab',
+  asset_name: null,
+  asset_url: null,
+};
+
+const DEFAULT_LIGHTING: LightingState = {
+  tint_hex: '#1e293b',
+  intensity: 0.35,
+  mood: 'calm',
+};
+
+const DEFAULT_PARTICLES: ParticlesState = {
+  preset: 'none',
+  density: 0,
+};
+
+const DEFAULT_WHITEBOARD: WhiteboardState = {
+  visible: false,
+  title: '',
+  bullets: [],
+  footer: '',
+};
+
+const DEFAULT_BGM: BgmState = {
+  track_name: 'none',
+  track_url: null,
+  volume: 0.35,
+};
 
 function formatTime(ts: number): string {
   const d = new Date(ts);
@@ -54,6 +95,8 @@ export function ControlPage(): React.ReactElement {
   const [telemetry, setTelemetry] = useState<ControlTelemetry | null>(null);
   const [configSummary, setConfigSummary] = useState<ConfigSummary | null>(null);
   const [modelManifest, setModelManifest] = useState<ModelManifest | null>(null);
+  const [assets, setAssets] = useState<AssetsManifest | null>(null);
+  const [assetsLoading, setAssetsLoading] = useState<boolean>(false);
   const [logs, setLogs] = useState<ControlLogEntry[]>([]);
 
   const [motionIntensity, setMotionIntensity] = useState<number>(1.0);
@@ -63,12 +106,38 @@ export function ControlPage(): React.ReactElement {
   const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
   const [copiedObs, setCopiedObs] = useState<boolean>(false);
 
-  const pushNotice = (text: string, isError = false) => {
+  const pushNotice = useCallback((text: string, isError = false) => {
     setNotice({ text, isError });
     window.setTimeout(() => {
       setNotice((prev) => (prev?.text === text ? null : prev));
-    }, 3600);
-  };
+    }, 3800);
+  }, []);
+
+  const loadAssets = useCallback(
+    async (showToast = false) => {
+      setAssetsLoading(true);
+      try {
+        const res = await fetch('/api/assets');
+        if (!res.ok) {
+          throw new Error(`素材清单加载失败 (HTTP ${res.status})`);
+        }
+        const manifest = (await res.json()) as AssetsManifest;
+        setAssets(manifest);
+        if (showToast) {
+          pushNotice(
+            `素材已刷新：背景 ${manifest.counts.backgrounds} · BGM ${manifest.counts.bgm} · SFX ${manifest.counts.sfx}`,
+          );
+        }
+      } catch (err) {
+        if (showToast) {
+          pushNotice(err instanceof Error ? err.message : '刷新素材清单失败。', true);
+        }
+      } finally {
+        setAssetsLoading(false);
+      }
+    },
+    [pushNotice],
+  );
 
   useEffect(() => {
     const loadMeta = async () => {
@@ -84,6 +153,7 @@ export function ControlPage(): React.ReactElement {
       }
     };
     void loadMeta();
+    void loadAssets(false);
 
     const ws = new ReconnectingWsClient('/ws/control');
     wsRef.current = ws;
@@ -113,14 +183,17 @@ export function ControlPage(): React.ReactElement {
       unsubMsg();
       ws.close();
     };
-  }, []);
+  }, [loadAssets, pushNotice]);
 
-  const sendCommand = (type: string, payload: Record<string, unknown> = {}) => {
-    const ok = wsRef.current?.send(type, payload);
-    if (!ok) {
-      pushNotice('WebSocket 尚未连接，请稍后重试。', true);
-    }
-  };
+  const sendCommand = useCallback(
+    (type: string, payload: Record<string, unknown> = {}) => {
+      const ok = wsRef.current?.send(type, payload);
+      if (!ok) {
+        pushNotice('WebSocket 尚未连接，请稍后重试。', true);
+      }
+    },
+    [pushNotice],
+  );
 
   const handleExpression = (expression: ExpressionKey) => {
     sendCommand('live2d.expression', { expression });
@@ -189,7 +262,9 @@ export function ControlPage(): React.ReactElement {
         throw new Error(errData.detail || `上传失败 (HTTP ${res.status})`);
       }
       const clip = (await res.json()) as UploadedClip;
-      setUploadedClips((prev) => [clip, ...prev.filter((c) => c.audio_id !== clip.audio_id)].slice(0, 6));
+      setUploadedClips((prev) =>
+        [clip, ...prev.filter((c) => c.audio_id !== clip.audio_id)].slice(0, 6),
+      );
       handlePlayClip(clip);
     } catch (err) {
       pushNotice(err instanceof Error ? err.message : String(err), true);
@@ -202,6 +277,10 @@ export function ControlPage(): React.ReactElement {
     sendCommand('speech.interrupt', {});
     pushNotice('已发送急停静音指令。');
   };
+
+  const handleWsFallbackInterrupt = useCallback(() => {
+    sendCommand('speech.interrupt', { reason: 'control_tts_interrupt_fallback' });
+  }, [sendCommand]);
 
   const handleCopyObsUrl = async () => {
     const obsUrl = `${window.location.origin}/stage?transparent=1`;
@@ -223,6 +302,20 @@ export function ControlPage(): React.ReactElement {
   const stageCount = telemetry?.stage_clients ?? 0;
   const isSpeaking = snapshot?.speaking ?? telemetry?.speaking ?? false;
 
+  const activeScene = snapshot?.scene ?? DEFAULT_SCENE;
+  const activeLighting = snapshot?.lighting ?? DEFAULT_LIGHTING;
+  const activeParticles = snapshot?.particles ?? DEFAULT_PARTICLES;
+  const activeWhiteboard = snapshot?.whiteboard ?? DEFAULT_WHITEBOARD;
+  const activeBgm = snapshot?.bgm ?? DEFAULT_BGM;
+  const lastSfx = snapshot?.last_sfx ?? null;
+  const lastGiftFx = snapshot?.last_gift_fx ?? null;
+
+  const ttsEngine: TtsEngineName = telemetry?.tts_engine ?? 'gpt_sovits';
+  const ttsFallbackActive = telemetry?.tts_fallback_active ?? false;
+  const ttsQueueSize = telemetry?.tts_queue_size ?? 0;
+  const ttsLastError = telemetry?.tts_last_error ?? null;
+  const ttsBadge = formatTtsEngineLabel(ttsEngine, ttsFallbackActive);
+
   return (
     <div className="ctrl-page">
       <div className="ctrl-shell">
@@ -232,7 +325,7 @@ export function ControlPage(): React.ReactElement {
               <h1 className="ctrl-title">
                 {configSummary?.persona.name ?? '小星'} · Live2D 舞台指挥台
               </h1>
-              <span className="ctrl-badge">Phase 1 · Stage MVP</span>
+              <span className="ctrl-badge">Phase 2 · TTS & Full Stage</span>
             </div>
             <p className="ctrl-subtitle">
               {configSummary?.persona.role_title ?? '全自主极客科普 AI 虚拟主播'} · 支持手机局域网实时遥控
@@ -246,12 +339,32 @@ export function ControlPage(): React.ReactElement {
                   wsStatus === 'connected' ? 'online' : wsStatus === 'connecting' ? 'warn' : 'offline'
                 }`}
               />
-              <span>指挥台 {wsStatus === 'connected' ? '已连接' : wsStatus === 'connecting' ? '连接中' : '已断开'}</span>
+              <span>
+                指挥台 {wsStatus === 'connected' ? '已连接' : wsStatus === 'connecting' ? '连接中' : '已断开'}
+              </span>
             </div>
 
             <div className="ctrl-status-pill" title="当前在线的 /stage 页面数">
               <span className={`ctrl-dot ${stageCount > 0 ? 'online' : 'warn'}`} />
               <span>舞台在线: {stageCount}</span>
+            </div>
+
+            <div
+              className={`ctrl-status-pill tts-${ttsBadge.tone}`}
+              title={ttsLastError ? `最近 TTS 错误：${ttsLastError}` : `TTS 引擎：${ttsEngine}`}
+            >
+              <span
+                className={`ctrl-dot ${
+                  ttsBadge.tone === 'primary'
+                    ? 'online'
+                    : ttsBadge.tone === 'fallback'
+                      ? 'warn'
+                      : 'offline'
+                }`}
+              />
+              <span>
+                {ttsBadge.label} · 队列 {ttsQueueSize}
+              </span>
             </div>
 
             <a
@@ -261,12 +374,16 @@ export function ControlPage(): React.ReactElement {
               className="ctrl-btn inline"
               style={{ textDecoration: 'none' }}
             >
-              <ExternalLink size={15} />
+              <ExternalLink size={15} className="ctrl-icon-shrink" />
               <span>打开舞台</span>
             </a>
 
             <button type="button" className="ctrl-btn inline" onClick={() => void handleCopyObsUrl()}>
-              {copiedObs ? <Check size={15} /> : <Copy size={15} />}
+              {copiedObs ? (
+                <Check size={15} className="ctrl-icon-shrink" />
+              ) : (
+                <Copy size={15} className="ctrl-icon-shrink" />
+              )}
               <span>{copiedObs ? '已复制' : 'OBS 透明链接'}</span>
             </button>
           </div>
@@ -276,7 +393,19 @@ export function ControlPage(): React.ReactElement {
 
         <div className="ctrl-grid">
           <div className="ctrl-col-main">
-            {/* Expressions */}
+            {/* Phase 2: Tagged Text TTS Synthesize & Interrupt Panel */}
+            <TtsControlCard
+              activeExpression={activeExpression}
+              isSpeaking={isSpeaking}
+              ttsEngine={ttsEngine}
+              ttsFallbackActive={ttsFallbackActive}
+              ttsQueueSize={ttsQueueSize}
+              ttsLastError={ttsLastError}
+              onWsInterrupt={handleWsFallbackInterrupt}
+              onNotice={pushNotice}
+            />
+
+            {/* Phase 1: Expressions */}
             <section className="ctrl-card">
               <div className="ctrl-card-head">
                 <h2 className="ctrl-card-title">
@@ -293,7 +422,7 @@ export function ControlPage(): React.ReactElement {
                     className={`ctrl-btn ${activeExpression === item.key ? 'active' : ''}`}
                     onClick={() => handleExpression(item.key)}
                   >
-                    <span>{item.label}</span>
+                    <span className="ctrl-truncate">{item.label}</span>
                     <span className="ctrl-btn-sub">
                       {item.key === 'happy' ? '闭眼暂停眨眼 · 限幅' : item.key}
                     </span>
@@ -302,7 +431,7 @@ export function ControlPage(): React.ReactElement {
               </div>
             </section>
 
-            {/* Semantic Motions */}
+            {/* Phase 1: Semantic Motions */}
             <section className="ctrl-card">
               <div className="ctrl-card-head">
                 <h2 className="ctrl-card-title">
@@ -319,7 +448,7 @@ export function ControlPage(): React.ReactElement {
                     className="ctrl-btn"
                     onClick={() => handleMotion(m.key)}
                   >
-                    <span>{m.label}</span>
+                    <span className="ctrl-truncate">{m.label}</span>
                     <span className="ctrl-btn-sub">
                       {m.hint} · {m.key}
                     </span>
@@ -336,11 +465,22 @@ export function ControlPage(): React.ReactElement {
                   value={motionIntensity}
                   onChange={(e) => setMotionIntensity(parseFloat(e.target.value))}
                 />
-                <span>{motionIntensity.toFixed(1)}x</span>
+                <span className="ctrl-slider-val">{motionIntensity.toFixed(1)}x</span>
               </div>
             </section>
 
-            {/* Camera & Gaze */}
+            {/* Phase 2: Scene Theme, Local Background, Lighting & Particles */}
+            <StageAtmosphereCard
+              scene={activeScene}
+              lighting={activeLighting}
+              particles={activeParticles}
+              assets={assets}
+              assetsLoading={assetsLoading}
+              onRefreshAssets={() => void loadAssets(true)}
+              onSendCommand={sendCommand}
+            />
+
+            {/* Phase 1: Camera & Gaze */}
             <section className="ctrl-card">
               <div className="ctrl-card-head">
                 <h2 className="ctrl-card-title">
@@ -373,7 +513,7 @@ export function ControlPage(): React.ReactElement {
                   value={cameraDurationMs}
                   onChange={(e) => setCameraDurationMs(parseInt(e.target.value, 10))}
                 />
-                <span>{cameraDurationMs} ms</span>
+                <span className="ctrl-slider-val">{cameraDurationMs} ms</span>
               </div>
 
               <div className="ctrl-card-head" style={{ marginTop: '4px' }}>
@@ -399,7 +539,31 @@ export function ControlPage(): React.ReactElement {
           </div>
 
           <div className="ctrl-col-side">
-            {/* Lip-Sync Audio Tester */}
+            {/* Phase 2: Science Whiteboard */}
+            <WhiteboardControlCard
+              whiteboard={activeWhiteboard}
+              onSendCommand={sendCommand}
+              onNotice={pushNotice}
+            />
+
+            {/* Phase 2: BGM & SFX Mixer */}
+            <AudioMixerCard
+              bgm={activeBgm}
+              lastSfx={lastSfx}
+              assets={assets}
+              assetsLoading={assetsLoading}
+              onRefreshAssets={() => void loadAssets(true)}
+              onSendCommand={sendCommand}
+            />
+
+            {/* Phase 2: Gift Appreciation FX Simulator */}
+            <GiftFxControlCard
+              lastGiftFx={lastGiftFx}
+              onSendCommand={sendCommand}
+              onNotice={pushNotice}
+            />
+
+            {/* Phase 1: Lip-Sync Audio Tester */}
             <section className="ctrl-card">
               <div className="ctrl-card-head">
                 <h2 className="ctrl-card-title">
@@ -415,7 +579,7 @@ export function ControlPage(): React.ReactElement {
                   className="ctrl-btn inline primary"
                   onClick={() => handlePlaySampleAudio(false)}
                 >
-                  <Play size={15} />
+                  <Play size={15} className="ctrl-icon-shrink" />
                   <span>内置五元音测试音 (A-I-U-E-O)</span>
                 </button>
 
@@ -425,12 +589,12 @@ export function ControlPage(): React.ReactElement {
                   onClick={() => handlePlaySampleAudio(true)}
                   title="切换 happy 表情同时播放语音，验证闭眼不闪烁与口型安全限幅"
                 >
-                  <Smile size={15} />
+                  <Smile size={15} className="ctrl-icon-shrink" />
                   <span>Happy + 说话限幅联测</span>
                 </button>
 
                 <button type="button" className="ctrl-btn inline danger" onClick={handleInterruptAudio}>
-                  <VolumeX size={15} />
+                  <VolumeX size={15} className="ctrl-icon-shrink" />
                   <span>急停静音</span>
                 </button>
               </div>
@@ -449,7 +613,7 @@ export function ControlPage(): React.ReactElement {
                   disabled={uploading}
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  <Upload size={15} />
+                  <Upload size={15} className="ctrl-icon-shrink" />
                   <span>{uploading ? '正在上传…' : '上传音频并同步口型'}</span>
                 </button>
                 <span className="ctrl-card-meta">支持 WAV / MP3 / OGG / M4A，上传后立即在 /stage 播放</span>
@@ -459,16 +623,15 @@ export function ControlPage(): React.ReactElement {
                 <div className="ctrl-clip-list">
                   {uploadedClips.map((clip) => (
                     <div key={clip.audio_id} className="ctrl-clip-item">
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <span className="ctrl-truncate">
                         {clip.filename} ({Math.max(1, Math.round(clip.size_bytes / 1024))} KB)
                       </span>
                       <button
                         type="button"
-                        className="ctrl-btn inline"
-                        style={{ padding: '4px 10px', minHeight: '30px', fontSize: '12px' }}
+                        className="ctrl-btn inline compact"
                         onClick={() => handlePlayClip(clip)}
                       >
-                        <Play size={13} />
+                        <Play size={13} className="ctrl-icon-shrink" />
                         <span>重播</span>
                       </button>
                     </div>
@@ -484,16 +647,14 @@ export function ControlPage(): React.ReactElement {
                 <div className="ctrl-btn-wrap">
                   <button
                     type="button"
-                    className={`ctrl-btn inline ${activeLipMode === 'vowel_hybrid' ? 'active' : ''}`}
-                    style={{ minHeight: '32px', padding: '5px 10px', fontSize: '12px' }}
+                    className={`ctrl-btn inline compact ${activeLipMode === 'vowel_hybrid' ? 'active' : ''}`}
                     onClick={() => handleLipSyncMode('vowel_hybrid')}
                   >
                     五元音
                   </button>
                   <button
                     type="button"
-                    className={`ctrl-btn inline ${activeLipMode === 'volume_only' ? 'active' : ''}`}
-                    style={{ minHeight: '32px', padding: '5px 10px', fontSize: '12px' }}
+                    className={`ctrl-btn inline compact ${activeLipMode === 'volume_only' ? 'active' : ''}`}
                     onClick={() => handleLipSyncMode('volume_only')}
                   >
                     纯音量
@@ -502,7 +663,7 @@ export function ControlPage(): React.ReactElement {
               </div>
             </section>
 
-            {/* Stage Options */}
+            {/* Phase 1: Stage Options */}
             <section className="ctrl-card">
               <div className="ctrl-card-head">
                 <h2 className="ctrl-card-title">
@@ -539,11 +700,25 @@ export function ControlPage(): React.ReactElement {
                   <span>运行遥测与事件日志</span>
                 </h2>
                 <span className="ctrl-card-meta">
-                  {configSummary?.using_example_fallback ? '配置回退: example.yaml' : configSummary?.config_source ?? '加载中'}
+                  {configSummary?.using_example_fallback
+                    ? '配置回退: example.yaml'
+                    : configSummary?.config_source ?? '加载中'}
                 </span>
               </div>
 
               <div className="ctrl-kv-grid">
+                <div className="ctrl-kv">
+                  <div className="ctrl-kv-k">TTS 语音引擎</div>
+                  <div className="ctrl-kv-v">
+                    {ttsBadge.label} · 队列 {ttsQueueSize}
+                  </div>
+                </div>
+                <div className="ctrl-kv">
+                  <div className="ctrl-kv-k">当前场景 / BGM</div>
+                  <div className="ctrl-kv-v">
+                    {activeScene.asset_name ?? activeScene.theme_id} · {activeBgm.track_name}
+                  </div>
+                </div>
                 <div className="ctrl-kv">
                   <div className="ctrl-kv-k">人设卡</div>
                   <div className="ctrl-kv-v">
@@ -572,6 +747,12 @@ export function ControlPage(): React.ReactElement {
                 </div>
               </div>
 
+              {ttsLastError && (
+                <div className="ctrl-warn-box compact">
+                  <span>TTS 最近错误：{ttsLastError}</span>
+                </div>
+              )}
+
               <div className="ctrl-log-list">
                 {logs.length === 0 ? (
                   <div className="ctrl-log-item">
@@ -583,7 +764,7 @@ export function ControlPage(): React.ReactElement {
                     <div key={`${entry.ts}-${idx}`} className="ctrl-log-item">
                       <span className="ctrl-log-time">{formatTime(entry.ts)}</span>
                       <span className="ctrl-log-src">{entry.source}</span>
-                      <span>{entry.message}</span>
+                      <span className="ctrl-log-msg">{entry.message}</span>
                     </div>
                   ))
                 )}

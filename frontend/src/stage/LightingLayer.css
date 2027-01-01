@@ -1,0 +1,45 @@
+.stage-lighting-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  pointer-events: none;
+  overflow: hidden;
+  transition: opacity 650ms ease;
+}
+
+.lighting-tint-wash,
+.lighting-rim-light,
+.lighting-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: background 650ms ease, opacity 650ms ease;
+}
+
+.lighting-tint-wash {
+  mix-blend-mode: soft-light;
+  opacity: 0.92;
+}
+
+.lighting-rim-light {
+  mix-blend-mode: screen;
+  opacity: 0.88;
+}
+
+.stage-lighting-layer.is-animated .lighting-rim-light {
+  animation: lightingRimBreath 6.5s ease-in-out infinite;
+}
+
+.lighting-vignette {
+  opacity: 1;
+}
+
+@keyframes lightingRimBreath {
+  0%,
+  100% {
+    opacity: 0.78;
+  }
+  50% {
+    opacity: 1;
+  }
+}

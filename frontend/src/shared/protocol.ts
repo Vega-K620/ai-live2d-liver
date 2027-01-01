@@ -28,6 +28,34 @@ export type LipSyncMode = 'vowel_hybrid' | 'volume_only';
 
 export type GazeTarget = 'auto' | 'camera' | 'whiteboard' | 'thinking' | 'danmaku';
 
+export type SceneThemeId =
+  | 'cyber_lab'
+  | 'cozy_study'
+  | 'starry_observatory'
+  | 'neon_stage';
+
+export type LightingMood =
+  | 'calm'
+  | 'warm'
+  | 'energetic'
+  | 'dramatic'
+  | 'cozy'
+  | 'neon';
+
+export type ParticlePreset =
+  | 'none'
+  | 'starlight'
+  | 'matrix'
+  | 'bokeh'
+  | 'sakura'
+  | 'snow'
+  | 'confetti'
+  | 'hearts';
+
+export type GiftTier = 'small' | 'medium' | 'large' | 'superchat' | 'guard';
+
+export type TtsEngineName = 'gpt_sovits' | 'edge_tts' | 'none';
+
 export interface CameraState {
   preset: CameraPreset;
   scale: number;
@@ -40,6 +68,58 @@ export interface GazeState {
   target: GazeTarget;
   x: number;
   y: number;
+}
+
+export interface SceneState {
+  theme_id: SceneThemeId;
+  asset_name: string | null;
+  asset_url?: string | null;
+}
+
+export interface LightingState {
+  tint_hex: string;
+  intensity: number;
+  mood: LightingMood;
+}
+
+export interface ParticlesState {
+  preset: ParticlePreset;
+  density: number;
+}
+
+export interface WhiteboardState {
+  visible: boolean;
+  title: string;
+  bullets: string[];
+  footer: string;
+}
+
+export interface BgmState {
+  track_name: string;
+  track_url?: string | null;
+  volume: number;
+}
+
+export interface SfxPayload {
+  sfx_name: string;
+  sfx_url?: string | null;
+  volume: number;
+  triggered_at_ms: number;
+}
+
+export interface GiftFxPayload {
+  fx_id: string;
+  user: string;
+  gift_name: string;
+  count: number;
+  tier: GiftTier;
+  message?: string;
+  triggered_at_ms: number;
+}
+
+export interface ReplyToRef {
+  user: string;
+  text: string;
 }
 
 export interface StageSnapshot {
@@ -56,11 +136,13 @@ export interface StageSnapshot {
   } | null;
   speaking: boolean;
   active_utterance_id: string | null;
-  scene: { theme_id: string; asset_name: string | null };
-  lighting: { tint_hex: string; intensity: number; mood: string };
-  particles: { preset: string; density: number };
-  whiteboard: { visible: boolean; title: string; bullets: string[]; footer: string };
-  bgm: { track_name: string; volume: number };
+  scene: SceneState;
+  lighting: LightingState;
+  particles: ParticlesState;
+  whiteboard: WhiteboardState;
+  bgm: BgmState;
+  last_sfx: SfxPayload | null;
+  last_gift_fx: GiftFxPayload | null;
   vision: { visible: boolean; mode: string };
   updated_at_ms: number;
 }
@@ -74,6 +156,10 @@ export interface ControlTelemetry {
   lip_sync_mode: LipSyncMode;
   speaking: boolean;
   active_utterance_id: string | null;
+  tts_engine: TtsEngineName;
+  tts_fallback_active: boolean;
+  tts_queue_size: number;
+  tts_last_error?: string | null;
   phase: string;
 }
 
@@ -92,6 +178,76 @@ export interface SpeechEnqueuePayload {
   motion?: MotionKey | null;
   audio_url: string;
   duration_ms?: number;
+  reply_to?: ReplyToRef | null;
+  engine?: TtsEngineName;
+  fallback_active?: boolean;
+}
+
+export interface TtsSpeakRequest {
+  text: string;
+  default_expression?: ExpressionKey;
+  default_motion?: MotionKey | null;
+  interrupt_current?: boolean;
+  reply_to?: ReplyToRef | null;
+}
+
+export interface TtsSegmentSummary {
+  utterance_id: string;
+  index: number;
+  text: string;
+  expression: ExpressionKey;
+  motion: MotionKey | null;
+}
+
+export interface TtsSpeakResponse {
+  batch_id: string;
+  accepted: boolean;
+  segment_count: number;
+  segments: TtsSegmentSummary[];
+  queue_size: number;
+  tts_engine: TtsEngineName;
+  tts_fallback_active: boolean;
+}
+
+export interface TtsInterruptResponse {
+  interrupted: boolean;
+  cancelled_count: number;
+  queue_size: number;
+}
+
+export interface TtsStatusResponse {
+  primary_engine: TtsEngineName;
+  fallback_engine: TtsEngineName;
+  active_engine: TtsEngineName;
+  fallback_active: boolean;
+  queue_size: number;
+  in_flight_count: number;
+  cached_audio_count: number;
+  last_error: string | null;
+}
+
+export interface AssetItem {
+  name: string;
+  stem: string;
+  ext: string;
+  size_bytes: number;
+  url: string;
+}
+
+export interface AssetsManifest {
+  base_url: string;
+  categories: {
+    backgrounds: AssetItem[];
+    bgm: AssetItem[];
+    sfx: AssetItem[];
+    voices: AssetItem[];
+  };
+  counts: {
+    backgrounds: number;
+    bgm: number;
+    sfx: number;
+    voices: number;
+  };
 }
 
 export interface WsEnvelope<T = Record<string, unknown>> {
@@ -181,4 +337,79 @@ export const GAZE_META_LIST: Array<{ target: GazeTarget; label: string }> = [
   { target: 'whiteboard', label: '看白板' },
   { target: 'thinking', label: '思考抬眼' },
   { target: 'danmaku', label: '看弹幕区' },
+];
+
+export const SCENE_THEME_LIST: Array<{
+  theme_id: SceneThemeId;
+  label: string;
+  subtitle: string;
+  accent: string;
+}> = [
+  { theme_id: 'cyber_lab', label: '极客实验室', subtitle: '全息网格 · 科技青蓝', accent: '#38bdf8' },
+  { theme_id: 'cozy_study', label: '暖光书房', subtitle: '琥珀台灯 · 温馨木调', accent: '#f59e0b' },
+  { theme_id: 'starry_observatory', label: '星空观测台', subtitle: '极光星云 · 深空星海', accent: '#a78bfa' },
+  { theme_id: 'neon_stage', label: '霓虹电音台', subtitle: '赛博脉冲 · 品红电青', accent: '#f472b6' },
+];
+
+export const LIGHTING_MOOD_LIST: Array<{
+  mood: LightingMood;
+  label: string;
+  defaultHex: string;
+  defaultIntensity: number;
+}> = [
+  { mood: 'calm', label: '静谧蓝', defaultHex: '#1e293b', defaultIntensity: 0.35 },
+  { mood: 'warm', label: '暖阳金', defaultHex: '#f59e0b', defaultIntensity: 0.42 },
+  { mood: 'energetic', label: '活力青', defaultHex: '#06b6d4', defaultIntensity: 0.48 },
+  { mood: 'dramatic', label: '聚光紫', defaultHex: '#7c3aed', defaultIntensity: 0.58 },
+  { mood: 'cozy', label: '柔光桃', defaultHex: '#fb7185', defaultIntensity: 0.38 },
+  { mood: 'neon', label: '赛博粉', defaultHex: '#ec4899', defaultIntensity: 0.55 },
+];
+
+export const PARTICLE_PRESET_LIST: Array<{
+  preset: ParticlePreset;
+  label: string;
+  hint: string;
+}> = [
+  { preset: 'none', label: '关闭', hint: '无粒子' },
+  { preset: 'starlight', label: '星光', hint: '柔和闪烁' },
+  { preset: 'matrix', label: '代码雨', hint: '极客矩阵' },
+  { preset: 'bokeh', label: '光斑', hint: '虚化浮光' },
+  { preset: 'sakura', label: '樱花', hint: '微风飘落' },
+  { preset: 'snow', label: '初雪', hint: '轻盈雪花' },
+  { preset: 'confetti', label: '彩带', hint: '庆典礼花' },
+  { preset: 'hearts', label: '爱心', hint: '心动漂浮' },
+];
+
+export const BUILTIN_BGM_LIST: Array<{
+  track_name: string;
+  label: string;
+  hint: string;
+}> = [
+  { track_name: 'none', label: '停止 BGM', hint: '静音淡出' },
+  { track_name: 'builtin:lofi_lab', label: '内置 · 实验室 Lo-Fi', hint: '柔和脉冲合成垫音' },
+  { track_name: 'builtin:starlight_pad', label: '内置 · 星海氛围垫', hint: '空灵宽广和弦' },
+  { track_name: 'builtin:neon_pulse', label: '内置 · 霓虹节拍', hint: '轻快电音律动' },
+];
+
+export const BUILTIN_SFX_LIST: Array<{
+  sfx_name: string;
+  label: string;
+}> = [
+  { sfx_name: 'builtin:chime', label: '清脆提示音' },
+  { sfx_name: 'builtin:sparkle', label: '星光闪耀' },
+  { sfx_name: 'builtin:fanfare', label: '高光庆典' },
+  { sfx_name: 'builtin:pop', label: '气泡叮咚' },
+  { sfx_name: 'builtin:alert', label: '科技雷达' },
+];
+
+export const GIFT_TIER_LIST: Array<{
+  tier: GiftTier;
+  label: string;
+  defaultGift: string;
+}> = [
+  { tier: 'small', label: '小礼物', defaultGift: '辣条' },
+  { tier: 'medium', label: '中礼物', defaultGift: '电池' },
+  { tier: 'large', label: '大额礼物', defaultGift: '小电视飞船' },
+  { tier: 'superchat', label: '醒目留言 SC', defaultGift: 'SuperChat' },
+  { tier: 'guard', label: '上舰长', defaultGift: '大航海舰长' },
 ];

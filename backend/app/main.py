@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -12,6 +14,7 @@ from app.api.ws_hub import ConnectionHub
 from app.config import PROJECT_ROOT, load_settings
 from app.stage.debug_audio import DebugAudioStore
 from app.stage.state import StageState
+from app.tts import TtsPipelineManager
 
 
 def create_app(
@@ -20,10 +23,31 @@ def create_app(
 ) -> FastAPI:
     settings = load_settings(config_path=config_path, project_root=project_root)
 
+    stage_state = StageState(
+        transparent=settings.config.live2d.default_transparent,
+        lip_sync_mode=settings.config.live2d.lip_sync_mode,
+    )
+    hub = ConnectionHub(stage_state=stage_state)
+    audio_store = DebugAudioStore()
+    tts_manager = TtsPipelineManager(
+        config=settings.config,
+        project_root=project_root,
+        hub=hub,
+    )
+    tts_manager.bind_hub_hooks()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            await tts_manager.close()
+
     app = FastAPI(
         title="AI Live2D Liver Backend",
-        version="0.1.0",
-        description="Phase 1 backend foundation, static Live2D asset hosting, and WebSocket hub.",
+        version="0.2.0",
+        description="Phase 2 backend: TTS pipeline (GPT-SoVITS v2 + Edge-TTS fallback), full stage state, and WebSocket hub.",
+        lifespan=lifespan,
     )
 
     cors_origins = list(settings.config.server.cors_origins)
@@ -36,17 +60,11 @@ def create_app(
         allow_headers=["*"],
     )
 
-    stage_state = StageState(
-        transparent=settings.config.live2d.default_transparent,
-        lip_sync_mode=settings.config.live2d.lip_sync_mode,
-    )
-    hub = ConnectionHub(stage_state=stage_state)
-    audio_store = DebugAudioStore()
-
     app.state.settings = settings
     app.state.project_root = project_root
     app.state.hub = hub
     app.state.audio_store = audio_store
+    app.state.tts_manager = tts_manager
 
     # Mount read-only workspace assets without relocating original files
     static_mounts = [

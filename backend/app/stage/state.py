@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import re
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
+
+_UNSET: Any = object()
+_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+_BUILTIN_KEY_RE = re.compile(r"^builtin:[a-zA-Z0-9_-]{1,48}$")
 
 VALID_EXPRESSIONS: tuple[str, ...] = (
     "normal",
@@ -36,6 +42,55 @@ VALID_CAMERAS: tuple[str, ...] = (
 VALID_LIP_SYNC_MODES: tuple[str, ...] = ("vowel_hybrid", "volume_only")
 
 VALID_GAZE_TARGETS: tuple[str, ...] = ("auto", "camera", "whiteboard", "thinking", "danmaku")
+
+VALID_SCENE_THEMES: tuple[str, ...] = (
+    "cyber_lab",
+    "cozy_study",
+    "starry_observatory",
+    "neon_stage",
+)
+
+VALID_LIGHTING_MOODS: tuple[str, ...] = (
+    "calm",
+    "warm",
+    "energetic",
+    "dramatic",
+    "cozy",
+    "neon",
+)
+
+VALID_PARTICLE_PRESETS: tuple[str, ...] = (
+    "none",
+    "starlight",
+    "matrix",
+    "bokeh",
+    "sakura",
+    "snow",
+    "confetti",
+    "hearts",
+)
+
+VALID_GIFT_TIERS: tuple[str, ...] = (
+    "small",
+    "medium",
+    "large",
+    "superchat",
+    "guard",
+)
+
+BUILTIN_BGM_TRACKS: tuple[str, ...] = (
+    "builtin:lofi_lab",
+    "builtin:starlight_pad",
+    "builtin:neon_pulse",
+)
+
+BUILTIN_SFX_SOUNDS: tuple[str, ...] = (
+    "builtin:chime",
+    "builtin:sparkle",
+    "builtin:fanfare",
+    "builtin:pop",
+    "builtin:alert",
+)
 
 EXPRESSION_CATALOG: list[dict[str, Any]] = [
     {
@@ -103,6 +158,13 @@ EXPRESSION_CATALOG: list[dict[str, Any]] = [
     },
 ]
 
+SCENE_THEMES_CATALOG: list[dict[str, str]] = [
+    {"theme_id": "cyber_lab", "label": "极客实验室", "subtitle": "全息网格 · 科技蓝"},
+    {"theme_id": "cozy_study", "label": "暖光书房", "subtitle": "琥珀台灯 · 静谧木质"},
+    {"theme_id": "starry_observatory", "label": "星空观测台", "subtitle": "极光星云 · 穹顶星海"},
+    {"theme_id": "neon_stage", "label": "霓虹电音台", "subtitle": "赛博霓虹 · 脉冲光束"},
+]
+
 CAMERA_PRESETS: dict[str, dict[str, float]] = {
     "closeup": {"scale": 1.48, "x": 0.0, "y": 0.24},
     "bust": {"scale": 1.0, "x": 0.0, "y": 0.06},
@@ -114,6 +176,31 @@ CAMERA_PRESETS: dict[str, dict[str, float]] = {
 
 def now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def _normalize_hex_color(raw: str) -> str:
+    value = str(raw).strip()
+    if not _HEX_COLOR_RE.match(value):
+        raise ValueError(f"Invalid hex color '{raw}'. Expected '#RGB' or '#RRGGBB'.")
+    if len(value) == 4:
+        r, g, b = value[1], value[2], value[3]
+        return f"#{r}{r}{g}{g}{b}{b}".lower()
+    return value.lower()
+
+
+def _validate_asset_name(raw: str, *, field_name: str, allow_builtin: bool = False) -> str:
+    value = str(raw).strip()
+    if not value:
+        raise ValueError(f"Field '{field_name}' must be non-empty.")
+    if len(value) > 160:
+        raise ValueError(f"Field '{field_name}' exceeds maximum length (160).")
+    if allow_builtin and value.startswith("builtin:"):
+        if not _BUILTIN_KEY_RE.match(value):
+            raise ValueError(f"Invalid builtin identifier '{value}' for '{field_name}'.")
+        return value
+    if "/" in value or "\\" in value or ".." in value or "\x00" in value:
+        raise ValueError(f"Unsafe path characters in '{field_name}': '{value}'.")
+    return value
 
 
 @dataclass
@@ -134,7 +221,13 @@ class StageState:
     last_motion: dict[str, Any] | None = None
     speaking: bool = False
     active_utterance_id: str | None = None
-    scene: dict[str, Any] = field(default_factory=lambda: {"theme_id": "cyber_lab", "asset_name": None})
+    scene: dict[str, Any] = field(
+        default_factory=lambda: {
+            "theme_id": "cyber_lab",
+            "asset_name": None,
+            "asset_url": None,
+        }
+    )
     lighting: dict[str, Any] = field(
         default_factory=lambda: {"tint_hex": "#1e293b", "intensity": 0.35, "mood": "calm"}
     )
@@ -142,7 +235,11 @@ class StageState:
     whiteboard: dict[str, Any] = field(
         default_factory=lambda: {"visible": False, "title": "", "bullets": [], "footer": ""}
     )
-    bgm: dict[str, Any] = field(default_factory=lambda: {"track_name": "none", "volume": 0.35})
+    bgm: dict[str, Any] = field(
+        default_factory=lambda: {"track_name": "none", "track_url": None, "volume": 0.35}
+    )
+    last_sfx: dict[str, Any] | None = None
+    last_gift_fx: dict[str, Any] | None = None
     vision: dict[str, Any] = field(default_factory=lambda: {"visible": False, "mode": "projection"})
     updated_at_ms: int = field(default_factory=now_ms)
 
@@ -237,6 +334,232 @@ class StageState:
         self.updated_at_ms = now_ms()
         return dict(self.gaze)
 
+    def set_scene(
+        self,
+        *,
+        theme_id: str | None = None,
+        asset_name: Any = _UNSET,
+    ) -> dict[str, Any]:
+        if theme_id is None and asset_name is _UNSET:
+            raise ValueError("stage.scene requires at least 'theme_id' or 'asset_name'.")
+
+        next_scene = dict(self.scene)
+        if theme_id is not None:
+            if theme_id not in VALID_SCENE_THEMES:
+                raise ValueError(
+                    f"Invalid scene theme_id '{theme_id}'. Expected one of {VALID_SCENE_THEMES}."
+                )
+            next_scene["theme_id"] = theme_id
+            # Switching theme explicitly clears active local background unless asset_name is also provided.
+            if asset_name is _UNSET:
+                next_scene["asset_name"] = None
+                next_scene["asset_url"] = None
+
+        if asset_name is not _UNSET:
+            if asset_name is None or str(asset_name).strip().lower() in ("", "none"):
+                next_scene["asset_name"] = None
+                next_scene["asset_url"] = None
+            else:
+                clean_name = _validate_asset_name(str(asset_name), field_name="asset_name")
+                next_scene["asset_name"] = clean_name
+                next_scene["asset_url"] = f"/static/assets/backgrounds/{clean_name}"
+
+        self.scene = next_scene
+        self.updated_at_ms = now_ms()
+        return dict(self.scene)
+
+    def set_lighting(
+        self,
+        *,
+        tint_hex: str | None = None,
+        intensity: float | None = None,
+        mood: str | None = None,
+    ) -> dict[str, Any]:
+        if tint_hex is None and intensity is None and mood is None:
+            raise ValueError("stage.lighting requires at least one of 'tint_hex', 'intensity', or 'mood'.")
+
+        next_lighting = dict(self.lighting)
+        if tint_hex is not None:
+            next_lighting["tint_hex"] = _normalize_hex_color(tint_hex)
+        if intensity is not None:
+            next_lighting["intensity"] = round(max(0.0, min(1.0, float(intensity))), 3)
+        if mood is not None:
+            if mood not in VALID_LIGHTING_MOODS:
+                raise ValueError(
+                    f"Invalid lighting mood '{mood}'. Expected one of {VALID_LIGHTING_MOODS}."
+                )
+            next_lighting["mood"] = mood
+
+        self.lighting = next_lighting
+        self.updated_at_ms = now_ms()
+        return dict(self.lighting)
+
+    def set_particles(
+        self,
+        *,
+        preset: str | None = None,
+        density: float | None = None,
+    ) -> dict[str, Any]:
+        if preset is None and density is None:
+            raise ValueError("stage.particles requires 'preset' or 'density'.")
+
+        next_particles = dict(self.particles)
+        if preset is not None:
+            if preset not in VALID_PARTICLE_PRESETS:
+                raise ValueError(
+                    f"Invalid particle preset '{preset}'. Expected one of {VALID_PARTICLE_PRESETS}."
+                )
+            next_particles["preset"] = preset
+            if density is None:
+                if preset == "none":
+                    next_particles["density"] = 0.0
+                elif float(next_particles.get("density", 0.0)) <= 0.0:
+                    next_particles["density"] = 0.6
+
+        if density is not None:
+            next_particles["density"] = round(max(0.0, min(1.0, float(density))), 3)
+
+        self.particles = next_particles
+        self.updated_at_ms = now_ms()
+        return dict(self.particles)
+
+    def set_whiteboard(
+        self,
+        *,
+        visible: bool | None = None,
+        title: str | None = None,
+        bullets: list[str] | tuple[str, ...] | None = None,
+        footer: str | None = None,
+        clear: bool = False,
+    ) -> dict[str, Any]:
+        if clear:
+            self.whiteboard = {
+                "visible": False,
+                "title": "",
+                "bullets": [],
+                "footer": "",
+            }
+            self.updated_at_ms = now_ms()
+            return {
+                "visible": False,
+                "title": "",
+                "bullets": [],
+                "footer": "",
+            }
+
+        if visible is None and title is None and bullets is None and footer is None:
+            raise ValueError("stage.whiteboard requires at least one field or clear=True.")
+
+        next_wb = {
+            "visible": bool(self.whiteboard["visible"]),
+            "title": str(self.whiteboard["title"]),
+            "bullets": list(self.whiteboard["bullets"]),
+            "footer": str(self.whiteboard["footer"]),
+        }
+        if visible is not None:
+            next_wb["visible"] = bool(visible)
+        if title is not None:
+            next_wb["title"] = str(title).strip()[:120]
+        if bullets is not None:
+            if not isinstance(bullets, (list, tuple)):
+                raise ValueError("stage.whiteboard 'bullets' must be a list of strings.")
+            cleaned: list[str] = []
+            for item in bullets:
+                text = str(item).strip()
+                if text:
+                    cleaned.append(text[:200])
+                if len(cleaned) >= 6:
+                    break
+            next_wb["bullets"] = cleaned
+        if footer is not None:
+            next_wb["footer"] = str(footer).strip()[:120]
+
+        self.whiteboard = next_wb
+        self.updated_at_ms = now_ms()
+        return {
+            "visible": next_wb["visible"],
+            "title": next_wb["title"],
+            "bullets": list(next_wb["bullets"]),
+            "footer": next_wb["footer"],
+        }
+
+    def set_bgm(
+        self,
+        *,
+        track_name: str | None = None,
+        volume: float | None = None,
+    ) -> dict[str, Any]:
+        if track_name is None and volume is None:
+            raise ValueError("stage.bgm requires 'track_name' or 'volume'.")
+
+        next_bgm = dict(self.bgm)
+        if track_name is not None:
+            raw = str(track_name).strip()
+            if not raw or raw.lower() == "none":
+                next_bgm["track_name"] = "none"
+                next_bgm["track_url"] = None
+            else:
+                clean = _validate_asset_name(raw, field_name="track_name", allow_builtin=True)
+                next_bgm["track_name"] = clean
+                next_bgm["track_url"] = None if clean.startswith("builtin:") else f"/static/assets/bgm/{clean}"
+
+        if volume is not None:
+            next_bgm["volume"] = round(max(0.0, min(1.0, float(volume))), 3)
+
+        self.bgm = next_bgm
+        self.updated_at_ms = now_ms()
+        return dict(self.bgm)
+
+    def record_sfx(
+        self,
+        sfx_name: str,
+        *,
+        volume: float = 0.8,
+    ) -> dict[str, Any]:
+        clean = _validate_asset_name(sfx_name, field_name="sfx_name", allow_builtin=True)
+        clamped_volume = round(max(0.0, min(1.0, float(volume))), 3)
+        payload: dict[str, Any] = {
+            "sfx_name": clean,
+            "sfx_url": None if clean.startswith("builtin:") else f"/static/assets/sfx/{clean}",
+            "volume": clamped_volume,
+            "triggered_at_ms": now_ms(),
+        }
+        self.last_sfx = payload
+        self.updated_at_ms = payload["triggered_at_ms"]
+        return dict(payload)
+
+    def record_gift_fx(
+        self,
+        *,
+        user: str,
+        gift_name: str,
+        count: int = 1,
+        tier: str = "small",
+        message: str = "",
+    ) -> dict[str, Any]:
+        clean_user = str(user).strip()[:64]
+        clean_gift = str(gift_name).strip()[:64]
+        if not clean_user:
+            raise ValueError("stage.gift_fx requires non-empty 'user'.")
+        if not clean_gift:
+            raise ValueError("stage.gift_fx requires non-empty 'gift_name'.")
+        if tier not in VALID_GIFT_TIERS:
+            raise ValueError(f"Invalid gift_fx tier '{tier}'. Expected one of {VALID_GIFT_TIERS}.")
+        clamped_count = max(1, min(99999, int(count)))
+        clean_msg = str(message).strip()[:160]
+        payload: dict[str, Any] = {
+            "fx_id": f"gift_{uuid.uuid4().hex[:8]}",
+            "user": clean_user,
+            "gift_name": clean_gift,
+            "count": clamped_count,
+            "tier": tier,
+            "message": clean_msg,
+            "triggered_at_ms": now_ms(),
+        }
+        self.last_gift_fx = payload
+        self.updated_at_ms = payload["triggered_at_ms"]
+        return dict(payload)
+
     def set_speaking(self, speaking: bool, utterance_id: str | None = None) -> None:
         self.speaking = bool(speaking)
         self.active_utterance_id = utterance_id if speaking else None
@@ -255,8 +578,15 @@ class StageState:
             "scene": dict(self.scene),
             "lighting": dict(self.lighting),
             "particles": dict(self.particles),
-            "whiteboard": dict(self.whiteboard),
+            "whiteboard": {
+                "visible": bool(self.whiteboard["visible"]),
+                "title": str(self.whiteboard["title"]),
+                "bullets": list(self.whiteboard["bullets"]),
+                "footer": str(self.whiteboard["footer"]),
+            },
             "bgm": dict(self.bgm),
+            "last_sfx": dict(self.last_sfx) if self.last_sfx else None,
+            "last_gift_fx": dict(self.last_gift_fx) if self.last_gift_fx else None,
             "vision": dict(self.vision),
             "updated_at_ms": self.updated_at_ms,
         }

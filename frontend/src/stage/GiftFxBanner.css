@@ -1,0 +1,281 @@
+.stage-gift-banner {
+  position: absolute;
+  top: 26px;
+  right: 28px;
+  z-index: 14;
+  width: min(410px, 44vw);
+  min-width: 270px;
+  border-radius: 16px;
+  overflow: hidden;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  pointer-events: none;
+  box-shadow: 0 18px 44px rgba(2, 6, 23, 0.58);
+}
+
+.stage-gift-banner.is-entering {
+  animation: giftSlideIn 440ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.stage-gift-banner.is-exiting {
+  animation: giftSlideOut 360ms ease forwards;
+}
+
+.gift-shimmer-sweep {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 20%, rgba(255, 255, 255, 0.16) 46%, transparent 72%);
+  transform: translateX(-110%);
+  animation: giftShimmer 1.6s ease 0.25s 1 forwards;
+  pointer-events: none;
+}
+
+.gift-banner-inner {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  padding: 14px 16px 13px 16px;
+}
+
+.gift-icon-orb {
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+}
+
+.gift-content {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.gift-top-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.gift-tier-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.gift-count-pill {
+  font-size: 14px;
+  font-weight: 800;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: 0.02em;
+}
+
+.gift-headline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 15px;
+  line-height: 1.38;
+  color: #f8fafc;
+}
+
+.gift-user {
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.gift-verb {
+  font-size: 12px;
+  color: rgba(226, 232, 240, 0.78);
+}
+
+.gift-name {
+  font-weight: 700;
+}
+
+.gift-message {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(2, 6, 23, 0.36);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f8fafc;
+  font-size: 13px;
+  line-height: 1.42;
+  word-break: break-word;
+}
+
+.gift-progress-track {
+  height: 3px;
+  width: 100%;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.gift-progress-fill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  animation: giftProgressDrain linear forwards;
+}
+
+/* ================= TIER THEMES ================= */
+
+/* Small: Sky Teal */
+.stage-gift-banner.tier-small {
+  background: linear-gradient(135deg, rgba(12, 28, 48, 0.88), rgba(15, 23, 42, 0.84));
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+.tier-small .gift-icon-orb {
+  background: linear-gradient(135deg, #0ea5e9, #38bdf8);
+}
+.tier-small .gift-tier-pill {
+  background: rgba(56, 189, 248, 0.2);
+  color: #bae6fd;
+}
+.tier-small .gift-count-pill,
+.tier-small .gift-name {
+  color: #7dd3fc;
+}
+.tier-small .gift-progress-fill {
+  background: linear-gradient(90deg, #38bdf8, #818cf8);
+}
+
+/* Medium: Radiant Amber */
+.stage-gift-banner.tier-medium {
+  background: linear-gradient(135deg, rgba(46, 24, 10, 0.9), rgba(28, 17, 15, 0.86));
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  box-shadow: 0 18px 44px rgba(2, 6, 23, 0.58), 0 0 26px rgba(245, 158, 11, 0.22);
+}
+.tier-medium .gift-icon-orb {
+  background: linear-gradient(135deg, #f59e0b, #fb7185);
+}
+.tier-medium .gift-tier-pill {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+}
+.tier-medium .gift-count-pill,
+.tier-medium .gift-name {
+  color: #fcd34d;
+}
+.tier-medium .gift-progress-fill {
+  background: linear-gradient(90deg, #f59e0b, #fb7185);
+}
+
+/* Large: Luxe Gold-Magenta */
+.stage-gift-banner.tier-large {
+  background: linear-gradient(135deg, rgba(64, 14, 48, 0.92), rgba(34, 13, 44, 0.88));
+  border: 1px solid rgba(244, 114, 182, 0.65);
+  box-shadow: 0 18px 48px rgba(2, 6, 23, 0.62), 0 0 34px rgba(244, 114, 182, 0.3);
+}
+.tier-large .gift-icon-orb {
+  background: linear-gradient(135deg, #ec4899, #f59e0b);
+}
+.tier-large .gift-tier-pill {
+  background: rgba(244, 114, 182, 0.24);
+  color: #fbcfe8;
+}
+.tier-large .gift-count-pill,
+.tier-large .gift-name {
+  color: #fde047;
+}
+.tier-large .gift-progress-fill {
+  background: linear-gradient(90deg, #f472b6, #fbbf24);
+}
+
+/* SuperChat: Electric Violet-Gold */
+.stage-gift-banner.tier-superchat {
+  background: linear-gradient(135deg, rgba(46, 16, 86, 0.92), rgba(22, 18, 56, 0.9));
+  border: 1px solid rgba(167, 139, 250, 0.68);
+  box-shadow: 0 18px 48px rgba(2, 6, 23, 0.64), 0 0 34px rgba(139, 92, 246, 0.32);
+}
+.tier-superchat .gift-icon-orb {
+  background: linear-gradient(135deg, #8b5cf6, #f59e0b);
+}
+.tier-superchat .gift-tier-pill {
+  background: rgba(167, 139, 250, 0.26);
+  color: #ede9fe;
+}
+.tier-superchat .gift-count-pill,
+.tier-superchat .gift-name {
+  color: #fde68a;
+}
+.tier-superchat .gift-message {
+  background: rgba(139, 92, 246, 0.18);
+  border-color: rgba(196, 181, 253, 0.35);
+}
+.tier-superchat .gift-progress-fill {
+  background: linear-gradient(90deg, #a78bfa, #f59e0b);
+}
+
+/* Guard: Royal Captain Navy-Gold */
+.stage-gift-banner.tier-guard {
+  background: linear-gradient(135deg, rgba(16, 32, 74, 0.94), rgba(38, 22, 64, 0.9));
+  border: 1px solid rgba(251, 191, 36, 0.72);
+  box-shadow: 0 18px 50px rgba(2, 6, 23, 0.66), 0 0 38px rgba(251, 191, 36, 0.32);
+}
+.tier-guard .gift-icon-orb {
+  background: linear-gradient(135deg, #38bdf8, #fbbf24);
+}
+.tier-guard .gift-tier-pill {
+  background: rgba(251, 191, 36, 0.24);
+  color: #fef08a;
+}
+.tier-guard .gift-count-pill,
+.tier-guard .gift-name {
+  color: #fde047;
+}
+.tier-guard .gift-progress-fill {
+  background: linear-gradient(90deg, #38bdf8, #fbbf24, #f472b6);
+}
+
+@keyframes giftSlideIn {
+  from {
+    opacity: 0;
+    transform: translate3d(38px, -8px, 0) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes giftSlideOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(28px, -6px, 0) scale(0.96);
+  }
+}
+
+@keyframes giftShimmer {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(130%);
+  }
+}
+
+@keyframes giftProgressDrain {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}

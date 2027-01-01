@@ -102,6 +102,51 @@
 
 ---
 
+## Phase 2 — 语音合成流水线（GPT-SoVITS v2 + Edge-TTS 兜底）+ 结构化全能舞台（2027-01-02）
+
+### 完成项
+1. **共享舞台状态与协议冻结（Phase 2 契约）**
+   - 扩展 `backend/app/stage/state.py`：补全 `scene`（4 套程序化主题 `cyber_lab`/`cozy_study`/`starry_observatory`/`neon_stage` + 本地 `assets/backgrounds/` 路径安全校验）、`lighting`（Hex 规范化、强度限幅与 6 种氛围 `calm`/`warm`/`energetic`/`dramatic`/`cozy`/`neon`）、`particles`（8 种预设 + 密度限幅）、`whiteboard`（显隐/标题/要点列表/页脚/清空）、`bgm`（支持本地素材与 `builtin:*` 合成音轨 + 音量限幅）、`sfx`（`last_sfx`）与 `gift_fx`（`small`/`medium`/`large`/`superchat`/`guard` 五档校验与 `fx_id` 生成）的全部校验与 mutator。
+   - 扩展 `backend/app/api/ws_hub.py`：支持 `stage.scene`、`stage.lighting`、`stage.particles`、`stage.whiteboard`、`stage.bgm`、`stage.sfx`、`stage.gift_fx` 双向转发与 `control.manual_stage` 映射；在 `control.telemetry` 新增 `tts_engine` / `tts_fallback_active` / `tts_queue_size` / `tts_last_error` 实时字段，并开放 `set_tts_hooks` 对接 `speech.started` / `speech.finished` / `speech.interrupt` 回调。
+   - 同步更新 `frontend/src/shared/protocol.ts`：补齐全部 Phase 2 场景/光效/粒子/白板/BGM/SFX/礼物特效类型、预设常量、`AssetsManifest` 及 `/api/tts/*` 请求响应接口。
+2. **后端 TTS 流水线（`backend/app/tts/` + REST 接线）**
+   - `parser.py`：实现内嵌表情/微动作标签（如 `[star_eyes][lean_in]`、`[happy][nod]`）解析与按 `。！？!?…\n` 分句（连续标点合并、表情跨句延续、微动作单句生效、未知标签安全剥离）。
+   - `engines.py`：实现 **GPT-SoVITS API v2** 客户端（按情绪查 `emotion_refs` 并缺失回落 `normal`，请求前校验参考音频磁盘存在性）与 **Edge-TTS**（`edge-tts 7.4.3`）自动兜底引擎，任一故障/超时/缺音频/非 200 无缝降级并在主引擎恢复时自动复位 `fallback_active`。
+   - `audio_cache.py` & `manager.py`：实现 TTL/LRU 内存音频缓存与并发合成 + 严格按序 `speech.enqueue` 推流队列管理器，依据 `/stage` 的 `speech.started` / `speech.finished` 回执做背压控制与播完自动清理，支持 `interrupt()` / `interrupt_current` 立即取消在途合成并杜绝陈旧分句串音。
+   - 在 `backend/app/main.py` 与 `backend/app/api/routes.py` 完成生命周期管理与 `POST /api/tts/speak`、`POST /api/tts/interrupt`、`GET /api/tts/status`、`GET /api/tts/audio/{audio_id}` 路由接线，并在 `requirements.txt` / `pyproject.toml` 声明 `edge-tts` 与 `httpx`。
+3. **前端 `/stage` 结构化全能舞台与解耦混音器**
+   - `SceneLayer.tsx`：内置 4 套动态程序化主题场景（极客实验室、暖光书房、星空观测台、霓虹电音台）与本地 `assets/backgrounds/` 图片/循环静音视频平滑 650ms 淡入切换（加载失败自动回退主题）；透明模式（`stage.transparent`）开启时彻底卸载背景与光效层，保证 OBS 纯 Alpha 扣底。
+   - `LightingLayer.tsx` & `ParticleLayer.tsx`：实现 6 档氛围光效/暗角层与单 Canvas DPR 自适应粒子引擎（`none`/`starlight`/`matrix`/`bokeh`/`sakura`/`snow`/`confetti`/`hearts`），支持礼物特效一次性粒子爆发叠加，空闲时自动停用 RAF 实现 0% CPU 占用。
+   - `WhiteboardCard.tsx` & `GiftFxBanner.tsx`：实现左侧玻璃拟态科普白板（标题/最多 6 条要点/页脚平滑入场更新收起）与右上角五档礼物致谢横幅队列（自动去重、进度条倒计时、联动粒子爆发）。
+   - `frontend/src/shared/stageMixer.ts`：构建与人声 `StageAudioPlayer` 完全解耦的独立 Web Audio BGM/SFX 混音器（不干扰五元音口型 `AnalyserNode`），同时支持本地 `assets/{bgm,sfx}/` 音频与内置合成垫音/音效（`builtin:*`），具备 ~600ms 渐入渐出切换、说话自动闪避（ducking 至 28% 并在播完平滑恢复）与 `speech.interrupt` / `control.emergency_mute` 响应。
+4. **前端 `/control` 指挥台 Phase 2 扩展**
+   - 拆分 `TtsControlCard.tsx`、`StageAtmosphereCard.tsx`、`WhiteboardGiftCard.tsx`、`AudioMixerCard.tsx`，完整保留 Phase 1 全部调试能力并新增：带 10 个快捷标签芯片与示例脚本的分句 TTS 试播/急停/分句预览与主备引擎遥测、4 主题与本地背景刷新切换、氛围光效/颜色与 8 粒子调节、科普白板编辑推送清空、BGM/SFX 音轨音量控制、五档礼物特效模拟器；全量适配 `390px` 手机视口零横向溢出。
+
+### 新增与修改的关键文件
+- 后端：`backend/app/stage/state.py`、`backend/app/api/ws_hub.py`、`backend/app/api/routes.py`、`backend/app/main.py`、`backend/app/tts/{__init__,parser,engines,audio_cache,manager}.py`、`backend/tests/{test_tts,test_api_and_ws}.py`、`backend/requirements.txt`、`backend/pyproject.toml`。
+- 前端：`frontend/src/shared/{protocol,stageMixer,stageMixer.test}.ts`、`frontend/src/stage/{StagePage.tsx,StagePage.css,SceneLayer.tsx,SceneLayer.css,LightingLayer.tsx,LightingLayer.css,ParticleLayer.tsx,WhiteboardCard.tsx,WhiteboardCard.css,GiftFxBanner.tsx,GiftFxBanner.css}`、`frontend/src/control/{ControlPage.tsx,ControlPage.css,TtsControlCard.tsx,StageAtmosphereCard.tsx,WhiteboardGiftCard.tsx,AudioMixerCard.tsx}`。
+
+### 验证结果
+- [x] **后端单测**：`backend\.venv\Scripts\pytest.exe backend\tests -v` — **19 passed**（`test_tts.py` 13 项覆盖标签分句、LRU/TTL 缓存、GPT-SoVITS 情绪参考音频与 `normal` 回落、GPT-SoVITS -> Edge-TTS 故障降级与恢复、并发乱序合成按序推流、背压清理与急停取消；`test_api_and_ws.py` 4 项覆盖全量 Phase 2 WS 指令与 `/api/tts/*` 路由闭环；`test_config.py` 2 项）。
+- [x] **前端单测与生产构建**：`pnpm --dir frontend test` — **10 passed**（`stageMixer.test.ts` 6 项 + `live2dEngines.test.ts` 4 项）；`pnpm --dir frontend typecheck`（`tsc --noEmit`）与 `pnpm --dir frontend build`（`vite build`）均零错误通过。
+- [x] **真实浏览器端到端联调验收**：启动本地 Uvicorn（`http://127.0.0.1:8000`）实测 `/stage?debug=1`（`1280×720`）与 `/control`（`1280×800` 及 `390×844` 移动端），全程 **0 控制台/页面报错**：
+  - 主题场景（`starry_observatory`）、光效（`neon` `#ec4899`）、粒子（`sakura` 0.60）、科普白板（左侧 3 条要点无遮挡）与礼物横幅（`小电视飞船` + 彩带爆发）同步渲染正常。
+  - 带标签双句 TTS（`[star_eyes][lean_in]...[happy][nod]...`）成功分句并因本地参考音频缺失自动降级至真实 **Edge-TTS** 在线合成，`/control` 遥测显示 `Edge-TTS 兜底中`，`/stage` 实播音频驱动字幕/表情/动作/五元音口型，同时内置 BGM（`builtin:lofi_lab`）自动闪避 `0.35 -> 0.10`；点击急停后立即取消队列、停止说话并恢复 BGM 至 `0.35`。
+  - Phase 1 回归：`Happy + 说话限幅联测` 35 次采样 100% 保持 `EyeOpen=0.00 (PAUSED)` 且 `MouthOpenY <= 0.92`；OBS 透明模式开关切换后背景与光效 DOM 节点数归零且恢复正常。
+  - 移动端 `390×844` 视口遍历全部 12 张面板 134 个元素，**0 处横向溢出**（最大右边界 `374px <= 390px`）。
+
+### 遗留问题与技术债
+- 工作区 `assets/{backgrounds,bgm,sfx,voices}/` 目前为空（不含大体积音视频素材）；未放入本地参考音频与启动 GPT-SoVITS 时默认自动走 Edge-TTS 在线兜底，BGM/SFX 可直接使用内置 `builtin:*` 合成音轨进行完整联调。
+- 浏览器访问时仍存在 `GET /favicon.ico 404`（静态图标缺失，不影响任何功能），后续可在 `frontend/public/` 补充轻量图标。
+- `frontend/dist` 生产包中 `StagePage` chunk 为 `566 kB`（含 PixiJS 依赖），当前已与 `/control` 懒加载隔离，后续可按需对 `pixi.js` 做 `manualChunks` 拆分。
+
+### 下一阶段目标（Phase 3）
+- 落地**四槽位统一 LLM 客户端**（OpenAI 兼容 / 原生 Gemini / Ollama，拆分 `performer` / `director` / `vision` / `safety`）与**前台表演环（流式输出分句直连 TTS）+ 后台自主导播环（定时/事件驱动调用场景、光效、粒子、运镜、白板、BGM/SFX 与小纸条工具集）**。
+- 落地**强合规三层护栏**（入脑防注入清洗 → 本地敏感词表 → `safety` 轻模型复检 + 极客风安全兜底话术）与**每小时调用预算限流**。
+- 落地**实时时钟 + 联网搜索工具**与 **SQLite 持久化记忆库**（`data/memory.db`：常客观众画像、往期直播摘要、互动日志与预算事件）。
+
+---
+
 ## GitHub Pushlog 规范（每阶段结束必出）
 
 每个开发阶段结束时，除更新本日志与生成下一阶段提示词外，必须额外输出一段 **GitHub Pushlog**，严格遵循以下格式：
