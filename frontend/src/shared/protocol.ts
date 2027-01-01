@@ -56,6 +56,47 @@ export type GiftTier = 'small' | 'medium' | 'large' | 'superchat' | 'guard';
 
 export type TtsEngineName = 'gpt_sovits' | 'edge_tts' | 'none';
 
+export type RuntimeState = 'stopped' | 'running' | 'paused';
+
+export type PowerAction = 'start' | 'pause' | 'resume' | 'stop';
+
+export type LlmSlotName = 'performer' | 'director' | 'vision' | 'safety';
+
+export type StreamEventType =
+  | 'emergency'
+  | 'director_command'
+  | 'superchat'
+  | 'guard'
+  | 'gift'
+  | 'danmaku'
+  | 'vision_update'
+  | 'follow'
+  | 'enter'
+  | 'dead_air'
+  | 'system';
+
+export interface SlotBudgetStatus {
+  used: number;
+  limit: number;
+  remaining: number;
+  tokens_est: number;
+  exhausted: boolean;
+}
+
+export interface BudgetSnapshot {
+  window_sec: number;
+  slots: Record<LlmSlotName, SlotBudgetStatus>;
+}
+
+export interface DirectorActionSummary {
+  action_id: string;
+  tool: string;
+  summary: string;
+  trigger?: string;
+  ok: boolean;
+  ts: number;
+}
+
 export interface CameraState {
   preset: CameraPreset;
   scale: number;
@@ -160,7 +201,107 @@ export interface ControlTelemetry {
   tts_fallback_active: boolean;
   tts_queue_size: number;
   tts_last_error?: string | null;
+  runtime_state: RuntimeState;
+  budget?: BudgetSnapshot;
+  safety_blocked_count?: number;
+  memory_viewer_count?: number;
+  last_director_action?: DirectorActionSummary | null;
+  event_queue_size?: number;
+  brain_mock_mode?: boolean;
+  brain_last_error?: string | null;
   phase: string;
+}
+
+export interface BrainPowerRequest {
+  action: PowerAction;
+}
+
+export interface BrainPowerResponse {
+  ok: boolean;
+  runtime_state: RuntimeState;
+  message?: string;
+}
+
+export interface BrainDirectorRequest {
+  command: string;
+  priority?: number | 'low' | 'normal' | 'high' | 'urgent';
+  run_immediately?: boolean;
+}
+
+export interface BrainDirectorResponse {
+  accepted: boolean;
+  event_id?: string;
+  actions?: DirectorActionSummary[];
+  note?: string | null;
+  message?: string;
+}
+
+export interface SandboxEmitRequest {
+  event_type: StreamEventType;
+  user_id?: string;
+  username?: string;
+  content?: string;
+  value_score?: number;
+  gift_name?: string;
+  gift_count?: number;
+  gift_tier?: GiftTier;
+  raw?: Record<string, unknown>;
+}
+
+export interface SandboxEmitResponse {
+  accepted: boolean;
+  blocked?: boolean;
+  reason?: string | null;
+  event_id?: string;
+  queue_size?: number;
+  message?: string;
+}
+
+export interface BrainLlmSlotMeta {
+  provider: string;
+  model: string;
+  configured: boolean;
+}
+
+export interface BrainStatusResponse {
+  runtime_state: RuntimeState;
+  mock_mode: boolean;
+  event_queue_size: number;
+  director_note_count: number;
+  safety_blocked_count: number;
+  memory_viewer_count: number;
+  budget: BudgetSnapshot;
+  last_director_action: DirectorActionSummary | null;
+  last_error: string | null;
+  active_session_id?: number | null;
+  llm_slots?: Record<LlmSlotName, BrainLlmSlotMeta>;
+}
+
+export interface MemoryViewerRecord {
+  uid: string;
+  username: string;
+  platform: string;
+  traits: Record<string, unknown>;
+  notes: string;
+  interaction_count: number;
+  last_seen_at: string;
+}
+
+export interface MemoryInteractionRecord {
+  id: number;
+  session_id: number | null;
+  event_type: string;
+  user: string;
+  content: string;
+  ai_reply: string;
+  blocked: boolean;
+  created_at: string;
+}
+
+export interface MemoryRecentResponse {
+  viewer_count: number;
+  viewers: MemoryViewerRecord[];
+  interactions: MemoryInteractionRecord[];
 }
 
 export interface ControlLogEntry {
@@ -413,3 +554,23 @@ export const GIFT_TIER_LIST: Array<{
   { tier: 'superchat', label: '醒目留言 SC', defaultGift: 'SuperChat' },
   { tier: 'guard', label: '上舰长', defaultGift: '大航海舰长' },
 ];
+
+export const LLM_SLOT_META_LIST: Array<{
+  slot: LlmSlotName;
+  label: string;
+  hint: string;
+}> = [
+  { slot: 'performer', label: '前台表演', hint: '流式口语台词' },
+  { slot: 'director', label: '后台导播', hint: '舞台工具决策' },
+  { slot: 'vision', label: '屏幕视觉', hint: '多模态看屏' },
+  { slot: 'safety', label: '出口复检', hint: '强合规轻模型' },
+];
+
+export const RUNTIME_STATE_META: Record<
+  RuntimeState,
+  { label: string; tone: 'online' | 'warn' | 'offline' }
+> = {
+  running: { label: '自主开播中', tone: 'online' },
+  paused: { label: '已暂停', tone: 'warn' },
+  stopped: { label: '已停止', tone: 'offline' },
+};

@@ -7,10 +7,20 @@ from typing import Any
 
 from fastapi import WebSocket
 
+from app.brain.events import (
+    RuntimeState,
+    StreamEvent,
+    VALID_POWER_ACTIONS,
+    default_budget_snapshot,
+)
 from app.stage.state import StageState, now_ms
 
 SpeechCallback = Callable[[str], Awaitable[None] | None]
 TtsStatusProvider = Callable[[], dict[str, Any]]
+BrainStatusProvider = Callable[[], dict[str, Any]]
+PowerCallback = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None] | dict[str, Any] | None]
+DirectorCommandCallback = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None] | dict[str, Any] | None]
+SandboxEmitCallback = Callable[[StreamEvent], Awaitable[dict[str, Any] | None] | dict[str, Any] | None]
 
 
 def make_envelope(msg_type: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -27,6 +37,15 @@ async def _invoke_callback(cb: SpeechCallback | None, arg: str) -> None:
     res = cb(arg)
     if inspect.isawaitable(res):
         await res
+
+
+async def _invoke_async_hook(cb: Callable[..., Any] | None, *args: Any) -> Any:
+    if cb is None:
+        return None
+    res = cb(*args)
+    if inspect.isawaitable(res):
+        return await res
+    return res
 
 
 class ConnectionHub:
@@ -47,6 +66,26 @@ class ConnectionHub:
         self._on_speech_started: SpeechCallback | None = None
         self._on_speech_finished: SpeechCallback | None = None
         self._on_speech_interrupt: SpeechCallback | None = None
+
+        # Additional non-exclusive speech listeners (e.g., BrainOrchestrator dead-air tracker)
+        self._speech_started_listeners: list[SpeechCallback] = []
+        self._speech_finished_listeners: list[SpeechCallback] = []
+        self._speech_interrupt_listeners: list[SpeechCallback] = []
+
+        # Phase 3 autonomous brain telemetry defaults & hooks
+        self.runtime_state: str = RuntimeState.STOPPED.value
+        self.budget_snapshot: dict[str, Any] = default_budget_snapshot()
+        self.safety_blocked_count: int = 0
+        self.memory_viewer_count: int = 0
+        self.last_director_action: dict[str, Any] | None = None
+        self.event_queue_size: int = 0
+        self.brain_mock_mode: bool = False
+        self.brain_last_error: str | None = None
+
+        self._brain_status_provider: BrainStatusProvider | None = None
+        self._on_power: PowerCallback | None = None
+        self._on_director_command: DirectorCommandCallback | None = None
+        self._on_sandbox_emit: SandboxEmitCallback | None = None
 
     def set_tts_status(
         self,
@@ -76,6 +115,62 @@ class ConnectionHub:
         self._on_speech_started = on_speech_started
         self._on_speech_finished = on_speech_finished
         self._on_speech_interrupt = on_speech_interrupt
+
+    def add_speech_listeners(
+        self,
+        *,
+        on_speech_started: SpeechCallback | None = None,
+        on_speech_finished: SpeechCallback | None = None,
+        on_speech_interrupt: SpeechCallback | None = None,
+    ) -> None:
+        """Register additional speech lifecycle listeners without replacing TTS hooks."""
+        if on_speech_started is not None and on_speech_started not in self._speech_started_listeners:
+            self._speech_started_listeners.append(on_speech_started)
+        if on_speech_finished is not None and on_speech_finished not in self._speech_finished_listeners:
+            self._speech_finished_listeners.append(on_speech_finished)
+        if on_speech_interrupt is not None and on_speech_interrupt not in self._speech_interrupt_listeners:
+            self._speech_interrupt_listeners.append(on_speech_interrupt)
+
+    def set_brain_status(
+        self,
+        *,
+        runtime_state: str | None = None,
+        budget: dict[str, Any] | None = None,
+        safety_blocked_count: int | None = None,
+        memory_viewer_count: int | None = None,
+        last_director_action: dict[str, Any] | None = None,
+        event_queue_size: int | None = None,
+        brain_mock_mode: bool | None = None,
+        brain_last_error: str | None = None,
+    ) -> None:
+        if runtime_state is not None:
+            self.runtime_state = RuntimeState(str(runtime_state)).value
+        if budget is not None:
+            self.budget_snapshot = budget
+        if safety_blocked_count is not None:
+            self.safety_blocked_count = max(0, int(safety_blocked_count))
+        if memory_viewer_count is not None:
+            self.memory_viewer_count = max(0, int(memory_viewer_count))
+        if last_director_action is not None:
+            self.last_director_action = dict(last_director_action)
+        if event_queue_size is not None:
+            self.event_queue_size = max(0, int(event_queue_size))
+        if brain_mock_mode is not None:
+            self.brain_mock_mode = bool(brain_mock_mode)
+        self.brain_last_error = brain_last_error
+
+    def set_brain_hooks(
+        self,
+        *,
+        status_provider: BrainStatusProvider | None = None,
+        on_power: PowerCallback | None = None,
+        on_director_command: DirectorCommandCallback | None = None,
+        on_sandbox_emit: SandboxEmitCallback | None = None,
+    ) -> None:
+        self._brain_status_provider = status_provider
+        self._on_power = on_power
+        self._on_director_command = on_director_command
+        self._on_sandbox_emit = on_sandbox_emit
 
     async def connect_stage(self, websocket: WebSocket) -> None:
         await websocket.accept()
@@ -122,8 +217,47 @@ class ConnectionHub:
             "tts_last_error": self.tts_last_error,
         }
 
+    def _resolve_brain_telemetry(self) -> dict[str, Any]:
+        if self._brain_status_provider is not None:
+            try:
+                raw = self._brain_status_provider()
+                if isinstance(raw, dict):
+                    return {
+                        "runtime_state": str(raw.get("runtime_state", self.runtime_state)),
+                        "budget": raw.get("budget") if isinstance(raw.get("budget"), dict) else self.budget_snapshot,
+                        "safety_blocked_count": max(
+                            0, int(raw.get("safety_blocked_count", self.safety_blocked_count))
+                        ),
+                        "memory_viewer_count": max(
+                            0, int(raw.get("memory_viewer_count", self.memory_viewer_count))
+                        ),
+                        "last_director_action": raw.get("last_director_action", self.last_director_action),
+                        "event_queue_size": max(
+                            0, int(raw.get("event_queue_size", self.event_queue_size))
+                        ),
+                        "brain_mock_mode": bool(
+                            raw.get("mock_mode", raw.get("brain_mock_mode", self.brain_mock_mode))
+                        ),
+                        "brain_last_error": raw.get(
+                            "last_error", raw.get("brain_last_error", self.brain_last_error)
+                        ),
+                    }
+            except Exception:
+                pass
+        return {
+            "runtime_state": self.runtime_state,
+            "budget": self.budget_snapshot,
+            "safety_blocked_count": self.safety_blocked_count,
+            "memory_viewer_count": self.memory_viewer_count,
+            "last_director_action": self.last_director_action,
+            "event_queue_size": self.event_queue_size,
+            "brain_mock_mode": self.brain_mock_mode,
+            "brain_last_error": self.brain_last_error,
+        }
+
     def build_telemetry(self) -> dict[str, Any]:
         tts_info = self._resolve_tts_telemetry()
+        brain_info = self._resolve_brain_telemetry()
         return {
             "stage_clients": len(self.stage_clients),
             "control_clients": len(self.control_clients),
@@ -137,7 +271,15 @@ class ConnectionHub:
             "tts_fallback_active": tts_info["tts_fallback_active"],
             "tts_queue_size": tts_info["tts_queue_size"],
             "tts_last_error": tts_info["tts_last_error"],
-            "phase": "phase2_tts_and_stage",
+            "runtime_state": brain_info["runtime_state"],
+            "budget": brain_info["budget"],
+            "safety_blocked_count": brain_info["safety_blocked_count"],
+            "memory_viewer_count": brain_info["memory_viewer_count"],
+            "last_director_action": brain_info["last_director_action"],
+            "event_queue_size": brain_info["event_queue_size"],
+            "brain_mock_mode": brain_info["brain_mock_mode"],
+            "brain_last_error": brain_info["brain_last_error"],
+            "phase": "phase3_autonomy_brain",
         }
 
     async def _safe_send(self, websocket: WebSocket, message: dict[str, Any]) -> bool:
@@ -224,11 +366,17 @@ class ConnectionHub:
     async def interrupt_speech(self, reason: str = "speech.interrupt") -> None:
         """Notify TTS queue hooks and immediately stop stage speech playback."""
         await _invoke_callback(self._on_speech_interrupt, reason)
+        for listener in list(self._speech_interrupt_listeners):
+            await _invoke_callback(listener, reason)
         self.state.set_speaking(False, None)
         await self.broadcast_stage("speech.interrupt", {"reason": reason})
         await self.broadcast_control("stage.snapshot", self.state.to_snapshot())
         await self.broadcast_telemetry()
         await self.broadcast_log("speech", f"Interrupted / muted stage audio ({reason}).")
+
+    async def apply_stage_command(self, msg_type: str, payload: dict[str, Any]) -> None:
+        """Public entry point for internal tools (e.g., DirectorToolExecutor) to mutate and broadcast stage state."""
+        await self._dispatch_stage_command(msg_type, payload, sender=None)
 
     async def handle_stage_message(self, websocket: WebSocket, data: dict[str, Any]) -> None:
         msg_type = str(data.get("type", ""))
@@ -251,6 +399,8 @@ class ConnectionHub:
             utterance_id = str(payload.get("utterance_id") or "")
             self.state.set_speaking(True, utterance_id or None)
             await _invoke_callback(self._on_speech_started, utterance_id)
+            for listener in list(self._speech_started_listeners):
+                await _invoke_callback(listener, utterance_id)
             await self.broadcast_telemetry()
             await self.broadcast_control("stage.snapshot", self.state.to_snapshot())
             await self.broadcast_log("speech", f"Playback started ({utterance_id or 'test'})")
@@ -260,6 +410,8 @@ class ConnectionHub:
             utterance_id = str(payload.get("utterance_id") or "")
             self.state.set_speaking(False, None)
             await _invoke_callback(self._on_speech_finished, utterance_id)
+            for listener in list(self._speech_finished_listeners):
+                await _invoke_callback(listener, utterance_id)
             await self.broadcast_telemetry()
             await self.broadcast_control("stage.snapshot", self.state.to_snapshot())
             await self.broadcast_log("speech", f"Playback finished ({utterance_id or 'test'})")
@@ -491,6 +643,50 @@ class ConnectionHub:
 
         if msg_type in ("speech.interrupt", "control.emergency_mute"):
             await self.interrupt_speech(reason=msg_type)
+            return
+
+        if msg_type == "control.power":
+            action = str(payload.get("action", "")).strip().lower()
+            if action not in VALID_POWER_ACTIONS:
+                raise ValueError(
+                    f"Invalid control.power action '{action}'. Expected one of {VALID_POWER_ACTIONS}."
+                )
+            if self._on_power is not None:
+                await _invoke_async_hook(self._on_power, action, payload)
+            else:
+                fallback_state_map = {
+                    "start": RuntimeState.RUNNING.value,
+                    "resume": RuntimeState.RUNNING.value,
+                    "pause": RuntimeState.PAUSED.value,
+                    "stop": RuntimeState.STOPPED.value,
+                }
+                self.runtime_state = fallback_state_map[action]
+            await self.broadcast_telemetry()
+            await self.broadcast_log("brain", f"Power command -> {action}")
+            return
+
+        if msg_type == "control.director_command":
+            command = str(
+                payload.get("command", payload.get("instruction", payload.get("text", "")))
+            ).strip()
+            if not command:
+                raise ValueError("control.director_command requires non-empty 'command' or 'instruction'.")
+            if self._on_director_command is not None:
+                await _invoke_async_hook(self._on_director_command, command, payload)
+            await self.broadcast_telemetry()
+            await self.broadcast_log("director", f"Director command -> {command[:120]}")
+            return
+
+        if msg_type == "sandbox.emit":
+            event = StreamEvent.from_dict(payload)
+            if self._on_sandbox_emit is not None:
+                await _invoke_async_hook(self._on_sandbox_emit, event)
+            await self.broadcast_telemetry()
+            await self.broadcast_log(
+                "sandbox",
+                f"Sandbox emit [{event.event_type.value}] {event.username}: {event.content[:80]}",
+                meta={"event_id": event.event_id, "event_type": event.event_type.value},
+            )
             return
 
         if sender is not None:

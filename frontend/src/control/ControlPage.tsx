@@ -19,6 +19,7 @@ import {
   EXPRESSION_META_LIST,
   GAZE_META_LIST,
   MOTION_META_LIST,
+  RUNTIME_STATE_META,
   type AssetsManifest,
   type BgmState,
   type CameraPreset,
@@ -32,6 +33,7 @@ import {
   type ModelManifest,
   type MotionKey,
   type ParticlesState,
+  type RuntimeState,
   type SceneState,
   type StageSnapshot,
   type TtsEngineName,
@@ -39,6 +41,7 @@ import {
 } from '../shared/protocol';
 import { ReconnectingWsClient, type WsConnectionStatus } from '../shared/wsClient';
 import { AudioMixerCard } from './AudioMixerCard';
+import { BrainControlCard } from './BrainControlCard';
 import { StageAtmosphereCard } from './StageAtmosphereCard';
 import { TtsControlCard, formatTtsEngineLabel } from './TtsControlCard';
 import { GiftFxControlCard, WhiteboardControlCard } from './WhiteboardGiftCard';
@@ -273,10 +276,17 @@ export function ControlPage(): React.ReactElement {
     }
   };
 
-  const handleInterruptAudio = () => {
-    sendCommand('speech.interrupt', {});
+  const handleInterruptAudio = useCallback(() => {
+    sendCommand('control.emergency_mute', { reason: 'control_emergency_mute' });
+    void fetch('/api/tts/interrupt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'control_emergency_mute' }),
+    }).catch(() => {
+      // Fallback already covered by WS control.emergency_mute
+    });
     pushNotice('已发送急停静音指令。');
-  };
+  }, [sendCommand, pushNotice]);
 
   const handleWsFallbackInterrupt = useCallback(() => {
     sendCommand('speech.interrupt', { reason: 'control_tts_interrupt_fallback' });
@@ -316,6 +326,13 @@ export function ControlPage(): React.ReactElement {
   const ttsLastError = telemetry?.tts_last_error ?? null;
   const ttsBadge = formatTtsEngineLabel(ttsEngine, ttsFallbackActive);
 
+  const runtimeState: RuntimeState = telemetry?.runtime_state ?? 'stopped';
+  const runtimeMeta = RUNTIME_STATE_META[runtimeState] ?? RUNTIME_STATE_META.stopped;
+  const safetyBlockedCount = telemetry?.safety_blocked_count ?? 0;
+  const memoryViewerCount = telemetry?.memory_viewer_count ?? 0;
+  const eventQueueSize = telemetry?.event_queue_size ?? 0;
+  const brainLastError = telemetry?.brain_last_error ?? null;
+
   return (
     <div className="ctrl-page">
       <div className="ctrl-shell">
@@ -325,7 +342,7 @@ export function ControlPage(): React.ReactElement {
               <h1 className="ctrl-title">
                 {configSummary?.persona.name ?? '小星'} · Live2D 舞台指挥台
               </h1>
-              <span className="ctrl-badge">Phase 2 · TTS & Full Stage</span>
+              <span className="ctrl-badge">Phase 3 · Autonomous Brain</span>
             </div>
             <p className="ctrl-subtitle">
               {configSummary?.persona.role_title ?? '全自主极客科普 AI 虚拟主播'} · 支持手机局域网实时遥控
@@ -333,6 +350,14 @@ export function ControlPage(): React.ReactElement {
           </div>
 
           <div className="ctrl-header-actions">
+            <div
+              className={`ctrl-status-pill runtime-${runtimeMeta.tone}`}
+              title={`自主大脑运行状态：${runtimeMeta.label}（队列 ${eventQueueSize}）`}
+            >
+              <span className={`ctrl-dot ${runtimeMeta.tone}`} />
+              <span>{runtimeMeta.label}</span>
+            </div>
+
             <div className="ctrl-status-pill" title="指挥台 WebSocket 连接状态">
               <span
                 className={`ctrl-dot ${
@@ -393,6 +418,14 @@ export function ControlPage(): React.ReactElement {
 
         <div className="ctrl-grid">
           <div className="ctrl-col-main">
+            {/* Phase 3: Autonomous Brain, Director Command, Sandbox Simulator & Budget Telemetry */}
+            <BrainControlCard
+              telemetry={telemetry}
+              onSendCommand={sendCommand}
+              onEmergencyMute={handleInterruptAudio}
+              onNotice={pushNotice}
+            />
+
             {/* Phase 2: Tagged Text TTS Synthesize & Interrupt Panel */}
             <TtsControlCard
               activeExpression={activeExpression}
@@ -708,6 +741,18 @@ export function ControlPage(): React.ReactElement {
 
               <div className="ctrl-kv-grid">
                 <div className="ctrl-kv">
+                  <div className="ctrl-kv-k">自主大脑 / 队列</div>
+                  <div className="ctrl-kv-v">
+                    {runtimeMeta.label} · 队列 {eventQueueSize}
+                  </div>
+                </div>
+                <div className="ctrl-kv">
+                  <div className="ctrl-kv-k">风控拦截 / 常客记忆</div>
+                  <div className="ctrl-kv-v">
+                    拦截 {safetyBlockedCount} 次 · 常客 {memoryViewerCount} 人
+                  </div>
+                </div>
+                <div className="ctrl-kv">
                   <div className="ctrl-kv-k">TTS 语音引擎</div>
                   <div className="ctrl-kv-v">
                     {ttsBadge.label} · 队列 {ttsQueueSize}
@@ -750,6 +795,12 @@ export function ControlPage(): React.ReactElement {
               {ttsLastError && (
                 <div className="ctrl-warn-box compact">
                   <span>TTS 最近错误：{ttsLastError}</span>
+                </div>
+              )}
+
+              {brainLastError && (
+                <div className="ctrl-warn-box compact">
+                  <span>大脑最近错误：{brainLastError}</span>
                 </div>
               )}
 

@@ -11,7 +11,9 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.routes import router as api_router
 from app.api.ws_hub import ConnectionHub
+from app.brain import BrainOrchestrator
 from app.config import PROJECT_ROOT, load_settings
+from app.memory import MemoryStore
 from app.stage.debug_audio import DebugAudioStore
 from app.stage.state import StageState
 from app.tts import TtsPipelineManager
@@ -20,6 +22,7 @@ from app.tts import TtsPipelineManager
 def create_app(
     config_path: Path | None = None,
     project_root: Path = PROJECT_ROOT,
+    memory_db_path: Path | None = None,
 ) -> FastAPI:
     settings = load_settings(config_path=config_path, project_root=project_root)
 
@@ -36,17 +39,43 @@ def create_app(
     )
     tts_manager.bind_hub_hooks()
 
+    memory_store: MemoryStore | None = None
+    if memory_db_path is not None:
+        mem_cfg = settings.config.memory if isinstance(settings.config.memory, dict) else {}
+        memory_store = MemoryStore(
+            memory_db_path,
+            short_term_turns=int(mem_cfg.get("short_term_turns", 24)),
+        )
+
+    brain = BrainOrchestrator(
+        config=settings.config,
+        persona=settings.persona,
+        project_root=project_root,
+        hub=hub,
+        tts_manager=tts_manager,
+        memory_store=memory_store,
+    )
+    brain.bind_hub_hooks()
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        await brain.initialize()
+        autonomy_cfg = settings.config.autonomy if isinstance(settings.config.autonomy, dict) else {}
+        if bool(autonomy_cfg.get("auto_start", False)):
+            await brain.start()
         try:
             yield
         finally:
+            await brain.close()
             await tts_manager.close()
 
     app = FastAPI(
         title="AI Live2D Liver Backend",
-        version="0.2.0",
-        description="Phase 2 backend: TTS pipeline (GPT-SoVITS v2 + Edge-TTS fallback), full stage state, and WebSocket hub.",
+        version="0.3.0",
+        description=(
+            "Phase 3 backend: Multi-slot LLM, dual-loop autonomous brain, "
+            "3-layer safety guard, hourly budget limiter, web search, and SQLite memory."
+        ),
         lifespan=lifespan,
     )
 
@@ -65,6 +94,7 @@ def create_app(
     app.state.hub = hub
     app.state.audio_store = audio_store
     app.state.tts_manager = tts_manager
+    app.state.brain = brain
 
     # Mount read-only workspace assets without relocating original files
     static_mounts = [
