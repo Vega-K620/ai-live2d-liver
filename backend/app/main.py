@@ -1,0 +1,83 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.api.routes import router as api_router
+from app.api.ws_hub import ConnectionHub
+from app.config import PROJECT_ROOT, load_settings
+from app.stage.debug_audio import DebugAudioStore
+from app.stage.state import StageState
+
+
+def create_app(
+    config_path: Path | None = None,
+    project_root: Path = PROJECT_ROOT,
+) -> FastAPI:
+    settings = load_settings(config_path=config_path, project_root=project_root)
+
+    app = FastAPI(
+        title="AI Live2D Liver Backend",
+        version="0.1.0",
+        description="Phase 1 backend foundation, static Live2D asset hosting, and WebSocket hub.",
+    )
+
+    cors_origins = list(settings.config.server.cors_origins)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins if cors_origins else ["*"],
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$",
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    stage_state = StageState(
+        transparent=settings.config.live2d.default_transparent,
+        lip_sync_mode=settings.config.live2d.lip_sync_mode,
+    )
+    hub = ConnectionHub(stage_state=stage_state)
+    audio_store = DebugAudioStore()
+
+    app.state.settings = settings
+    app.state.project_root = project_root
+    app.state.hub = hub
+    app.state.audio_store = audio_store
+
+    # Mount read-only workspace assets without relocating original files
+    static_mounts = [
+        ("/static/cubism", project_root / "cubism", "static_cubism"),
+        ("/static/models/gemini", project_root / "model_gemini", "static_model_gemini"),
+        ("/static/assets", project_root / "assets", "static_assets"),
+    ]
+    for mount_path, target_dir, mount_name in static_mounts:
+        if target_dir.is_dir():
+            app.mount(mount_path, StaticFiles(directory=str(target_dir)), name=mount_name)
+
+    app.include_router(api_router)
+
+    # Optional production SPA serving when frontend/dist exists
+    frontend_dist = project_root / "frontend" / "dist"
+    if frontend_dist.is_dir():
+        assets_dir = frontend_dist / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend_assets")
+
+        index_html = frontend_dist / "index.html"
+
+        @app.get("/", include_in_schema=False)
+        @app.get("/stage", include_in_schema=False)
+        @app.get("/control", include_in_schema=False)
+        async def serve_spa_routes() -> FileResponse:
+            if not index_html.is_file():
+                raise HTTPException(status_code=404, detail="Frontend build index.html not found.")
+            return FileResponse(str(index_html))
+
+    return app
+
+
+app = create_app()

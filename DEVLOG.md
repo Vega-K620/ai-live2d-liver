@@ -61,6 +61,74 @@
 
 ---
 
+## Phase 1 — 工程底座 + Live2D 舞台核心渲染与程序化动作（2027-01-01）
+
+### 完成项
+1. **后端底座（Python 3.12 + FastAPI + WebSocket）**
+   - 建立 `backend/pyproject.toml`、`backend/requirements.txt` 与 `backend/README.md`，并在 `backend/.venv` 完成依赖安装。
+   - 实现 `backend/app/config.py`：支持 YAML 配置加载（不存在 `config/config.yaml` 时自动回退读取 `config/config.example.yaml` 并标记回退状态）与人设卡加载（默认 `config/personas/geek_girl.yaml`）。
+   - 挂载只读静态资源：`/static/cubism`、` /static/models/gemini`、`/static/assets`，并提供 `/api/health`、`/api/config/summary`、`/api/model`、`/api/assets`、`/api/stage/state` 接口，同时支持在构建产物 `frontend/dist` 存在时直出 SPA 路由。
+   - 实现内存态 `StageState`（`backend/app/stage/state.py`）与 `/ws/stage` + `/ws/control` 实时通信枢纽（`backend/app/api/ws_hub.py`），支持 `stage.snapshot`、`live2d.expression`、`live2d.motion`、`live2d.camera`、`live2d.gaze`、`live2d.lip_sync_mode`、`stage.transparent`、`speech.enqueue`、`speech.interrupt`、`control.manual_stage` 及舞台回执（`stage.ready` / `speech.started` / `speech.finished`）。
+   - 实现零外部依赖的五元音共振峰测试音频合成（`GET /api/debug/sample-audio`）与临时上传音频缓存接口（`POST /api/debug/audio` + `GET /api/debug/audio/{audio_id}`）。
+2. **前端底座与 Live2D 舞台渲染（React + TypeScript + Vite + PixiJS v7）**
+   - 初始化 `frontend/` 工程，拆分 `/`（入口页）、`/stage`（OBS 全屏舞台，支持 `?transparent=1` 与 `?debug=1` HUD）与 `/control`（移动端自适应调试指挥台，按需懒加载舞台避免移动端加载 PixiJS/WASM）。
+   - 针对工作区实测版本为 **Live2D Cubism SDK Core 6.0.1（`0x6000001`）** 的关键特性（Emscripten WASM 异步初始化、`drawables.renderOrders` 迁移至 `model.renderOrders`），在 `frontend/src/live2d/cubismCore.ts` 实现动态加载、WASM 就绪探测与 `renderOrders` 兼容层，并在 `pixi-live2d-display-lipsyncpatch/cubism4` 动态导入前完成挂载。
+   - 将程序化微动作引擎挂载至 `Cubism4InternalModel.updateNaturalMovements`（严格位于 `physics.evaluate()` 之前），完整保留 `gemini.physics3.json` 全部 18 组头发/马尾/领结/衣摆/裙摆/呆毛/虹膜果冻物理惯性。
+   - 实现五层程序化微动作状态机（`frontend/src/live2d/proceduralEngine.ts`）：自然呼吸、自然眨眼（**`happy` 表情激活或过渡时自动暂停眨眼，零闪烁穿帮**）、视线游移（镜头/白板/思考/弹幕区）、说话动态晃动，以及 6 种语义微动作（`nod` / `shake` / `tilt` / `lean_in` / `surprised` / `celebrate`）。
+   - 实现 8 种内置 `.exp3.json` 表情平滑混合器（`FadeInTime/FadeOutTime = 0.25s`，支持 `Overwrite/Add/Multiply`）与 Web Audio `AnalyserNode` 五元音混合口型引擎（驱动 `ParamMouthOpenY` + `ParamA/I/U/E/O` + `ParamSilence`，并在 `happy` 的 `+0.35 (Add)` 基础上进行 `<= 0.92` 安全限幅）。
+   - 实现 5 档平滑镜头运镜（`closeup` / `bust` / `full` / `corner_right` / `corner_left`）与 OBS 纯透明背景实时切换。
+3. **Phase 1 调试面板与 Windows 一键脚本**
+   - `/control` 提供 9 表情网格、6 语义动作与幅度滑块、5 运镜与过渡时长滑块、视线切换、透明背景开关、急停静音、内置五元音测试音（含「Happy + 说话限幅联测」）、上传音频播放与实时遥测/事件日志。
+   - 新增 `scripts/setup.ps1`、`scripts/dev.ps1` 与 `scripts/start.bat`，支持一键安装与并发启停前后端并打印局域网手机遥控地址。
+
+### 新增与修改的关键文件
+- 后端：`backend/pyproject.toml`、`backend/requirements.txt`、`backend/README.md`、`backend/app/config.py`、`backend/app/main.py`、`backend/app/stage/state.py`、`backend/app/stage/assets.py`、`backend/app/stage/debug_audio.py`、`backend/app/api/ws_hub.py`、`backend/app/api/routes.py`、`backend/tests/test_config.py`、`backend/tests/test_api_and_ws.py`。
+- 前端：`frontend/package.json`、`frontend/pnpm-workspace.yaml`、`frontend/tsconfig.json`、`frontend/vite.config.ts`、`frontend/index.html`、`frontend/src/App.tsx`、`frontend/src/shared/{protocol,wsClient,audioPlayer}.ts`、`frontend/src/live2d/{cubismCore,vowelLipSync,expressionBlender,cameraController,proceduralEngine,Live2DStageEngine}.ts`、`frontend/src/live2d/live2dEngines.test.ts`、`frontend/src/stage/{StagePage.tsx,StagePage.css}`、`frontend/src/control/{ControlPage.tsx,ControlPage.css}`。
+- 脚本：`scripts/setup.ps1`、`scripts/dev.ps1`、`scripts/start.bat`。
+
+### 验证结果
+- [x] **后端单测**：`backend\.venv\Scripts\pytest.exe backend\tests -v` — **5 passed**（配置回退与覆盖、健康/模型/资产与静态路径、内置测试音与上传回环、`/ws/stage` + `/ws/control` 完整事件转发与异常保护）。
+- [x] **前端单测与生产构建**：`pnpm --dir frontend test`（Vitest **4 passed**，覆盖五元音分离、`happy` 持续 8 秒闭眼不闪烁、`happy` 大音量口型安全限幅 `<= 0.92`、语义微动作曲线）与 `pnpm --dir frontend build`（`tsc --noEmit` + `vite build` 零错误通过）。
+- [x] **浏览器真实渲染与联调验收**：启动本地 Uvicorn 实测 `/stage?debug=1` 与 `/control` — 零控制台错误；Cubism Core `0x6000001` 与 `model_gemini` 清晰渲染无遮罩异常；`happy` 实测 `EyeOpen=0.00 (PAUSED)` 且静默 `MouthOpenY=0.35`、说话时限幅在 `<= 0.92`；`star_eyes` + `celebrate` + `closeup` + 透明背景切换生效；内置五元音音频驱动 `A/I/U/E/O` 与 `MouthOpenY` 实时起伏；`/control` 在 `390×844` 移动端视口下 0 元素横向溢出。
+
+### 遗留问题与技术债
+- 普通浏览器打开 `/stage` 且未发生点击交互前，Web Audio 自动播放策略可能拦截首条音频（已提供顶部一键「解锁舞台音频」浮条；OBS Browser Source 无此限制）。
+- 本阶段 `StageState` 中的场景/光效/粒子/白板/BGM 字段已预留协议结构，实际舞台渲染组件、音频混音器与 TTS 流水线将在 Phase 2 完整落地。
+- 后端 `fastapi.testclient` 运行时伴随 1 条来自新版 Starlette 的 `httpx2` 弃用提示（不影响功能与生产运行，后续可按需升级测试依赖）。
+
+### 下一阶段目标（Phase 2）
+- 落地本地 **GPT-SoVITS v2**（按情绪切换 `assets/voices/` 参考音频）+ **Edge-TTS** 故障/超时自动兜底引擎与流式分句并发队列。
+- 在 `/stage` 构建**结构化全能舞台**：多套内置程序化主题场景 + 本地 `assets/backgrounds/` 渲染、氛围光效与粒子系统（`starlight/matrix/bokeh/sakura/snow/confetti/hearts`）、科普白板/话题卡、礼物致谢特效、BGM 渐入渐出与 SFX 混音播放器，并在 `/control` 补充 Phase 2 联调入口。
+
+---
+
+## GitHub Pushlog 规范（每阶段结束必出）
+
+每个开发阶段结束时，除更新本日志与生成下一阶段提示词外，必须额外输出一段 **GitHub Pushlog**，严格遵循以下格式：
+- **包裹形式**：直接使用纯 `text` 代码块输出，方便直接复制为 Commit Message 或推送记录。
+- **标题语言**：第一行使用**英文 Conventional Commits 格式**（`<type>(<scope>): <concise english title> (Phase X)`），便于 Git 历史检索与版本管理。
+- **正文语言**：主体内容使用**中文**编写，按 `【概述】`、`【主要变更】`、`【验证情况】`、`【下一阶段】` 分节，方便快速查阅。
+
+标准模板：
+
+```text
+<type>(<scope>): <concise english title> (Phase X)
+
+【概述】
+一句话总结本阶段完成的里程碑目标。
+
+【主要变更】
+- 新增/修改模块或文件及核心能力说明。
+
+【验证情况】
+- 构建、单测或端到端联调结果简述。
+
+【下一阶段】
+- Phase X+1 的核心实施目标。
+```
+
+---
+
 ## 后续阶段日志模板（复制使用）
 
 ```markdown

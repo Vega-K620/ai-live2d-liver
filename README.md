@@ -2,7 +2,7 @@
 
 面向 **B站直播（OBS 单浏览器源）** 与 **本地模拟沙盒** 的高度自主 AI Live2D 主播框架。模型表演、舞台布景、科普白板、看屏解说、弹幕问答与暖场节奏均由 AI 自主驱动，人类仅需开关播或偶尔通过极简指挥台（支持手机局域网遥控）下达高层指令。
 
-> 当前状态：**Phase 0（架构对齐与标准开发脚手架已完成）**，即将进入 Phase 1 编码实施。详细决策与阶段规划见 [`DEVLOG.md`](./DEVLOG.md) 与 [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)。
+> 当前状态：**Phase 1（工程底座 + Live2D 舞台核心渲染与程序化动作）已完成并验证通过**，下一阶段将进入 Phase 2（GPT-SoVITS v2 + Edge-TTS 流式分句队列 + 结构化全能舞台）。详细决策与阶段日志见 [`DEVLOG.md`](./DEVLOG.md) 与 [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)。
 
 ---
 
@@ -112,8 +112,26 @@ ai-live2d-liver/
 │       ├── control/                   # /control 极简指挥台（支持手机遥控）
 │       ├── live2d/                    # Cubism 4 加载、程序化微动作与五元音口型
 │       └── shared/                    # 共享协议类型、WS 客户端与音频播放器
-└── scripts/                           # 一键安装、启动与联调脚本（Phase 1 补全）
+└── scripts/                           # Windows 一键安装（setup.ps1）与启动脚本（dev.ps1 / start.bat）
 ```
+
+---
+
+## 快速启动（Windows）
+
+```powershell
+# 1. 一键安装前后端依赖（自动创建 backend/.venv 并安装前端依赖）
+.\scripts\setup.ps1
+
+# 2. 一键并发启动后端 FastAPI (8000) 与前端 Vite (5173)
+.\scripts\dev.ps1
+# 或直接双击运行 scripts\start.bat
+```
+
+启动后访问：
+- OBS 舞台：`http://localhost:5173/stage`（透明叠层模式：`http://localhost:5173/stage?transparent=1`，调试 HUD：`http://localhost:5173/stage?debug=1`）
+- 调试指挥台：`http://localhost:5173/control`（局域网手机使用终端打印的 `http://<LAN-IP>:5173/control` 访问）
+- 未创建 `config/config.yaml` 时，后端将自动回退读取 `config/config.example.yaml`。
 
 ---
 
@@ -131,8 +149,8 @@ ai-live2d-liver/
 | 阶段 | 目标与核心交付 | 状态 |
 | :--- | :--- | :--- |
 | **Phase 0** | 需求对齐、技术架构定稿、标准项目目录、`README.md` / `DEVLOG.md` / `docs/ARCHITECTURE.md` 与配置模板 | ✅ 已完成 |
-| **Phase 1** | FastAPI + React/Vite/PixiJS 底座、`/stage` 渲染 `model_gemini`、程序化动作、8 表情与五元音口型测试、一键启动脚本 | ⏳ 待开始 |
-| **Phase 2** | GPT-SoVITS v2（情绪参考音频）+ Edge-TTS 兜底流式分句队列 + 结构化全能舞台（主题场景/光效/粒子/白板/BGM/音效） | ⏳ 待开始 |
+| **Phase 1** | FastAPI + React/Vite/PixiJS 底座、`/stage` 渲染 `model_gemini`、程序化动作、8 表情与五元音口型测试、一键启动脚本 | ✅ 已完成 |
+| **Phase 2** | GPT-SoVITS v2（情绪参考音频）+ Edge-TTS 兜底流式分句队列 + 结构化全能舞台（主题场景/光效/粒子/白板/BGM/音效） | 🔜 下一阶段 |
 | **Phase 3** | 多槽位 LLM 适配 + 前台/导播双环路引擎 + 强合规三层风控与预算限流 + 联网搜索 + SQLite 持久记忆 | ⏳ 待开始 |
 | **Phase 4** | `/control` 极简指挥台（含手机局域网遥控与模拟沙盒）+ B站 Web/OpenLive 全事件双适配与优先级调度 | ⏳ 待开始 |
 | **Phase 5** | Windows 屏幕/窗口采集 + 帧差节流视觉感知 + 舞台内置「投影大屏」与纯透明双模式 | ⏳ 待开始 |
@@ -145,4 +163,4 @@ ai-live2d-liver/
 本项目按阶段分对话迭代，每个开发对话结束时必须完成三项收尾动作：
 1. 在 [`DEVLOG.md`](./DEVLOG.md) 追加本阶段开发日志（完成项、验证结果、遗留问题、文件清单）。
 2. 生成**下一阶段新对话的启动提示词**（明确上下文入口、目标范围与验收标准）。
-3. 生成**本阶段 GitHub Pushlog**（Conventional Commit 标题 + 变更摘要），方便即时提交与推送。
+3. 生成**本阶段 GitHub Pushlog**（使用 `text` 代码块，标题英文 Conventional Commits、正文中文，详见 [`DEVLOG.md`](./DEVLOG.md) 规范），方便即时提交与推送。
