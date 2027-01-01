@@ -1,0 +1,175 @@
+# 复制本文件为 config/config.yaml 后填入你的真实 API Key 与房间信息
+# 注意：config/config.yaml 已在 .gitignore 中忽略，不会提交到 GitHub
+
+server:
+  host: "0.0.0.0"           # 允许局域网手机访问 /control 远程遥控
+  port: 8000
+  cors_origins:
+    - "http://localhost:5173"
+    - "http://127.0.0.1:5173"
+
+live2d:
+  cubism_core_path: "cubism/live2dcubismcore.min.js"
+  model_json_path: "model_gemini/gemini.model3.json"
+  lip_sync_mode: "vowel_hybrid"   # vowel_hybrid (A/I/U/E/O + ParamMouthOpenY) | volume_only
+  default_transparent: false      # true 时默认透明背景（适合叠加在 OBS 游戏源上方）
+
+persona:
+  active_file: "config/personas/geek_girl.yaml"
+
+# LLM 供应商注册表（支持 OpenAI 兼容 / 原生 Gemini / 本地 Ollama）
+llm:
+  providers:
+    openai_compat:
+      type: "openai_compatible"
+      base_url: "https://api.deepseek.com/v1"
+      api_key: ""
+    gemini_native:
+      type: "gemini"
+      api_key: ""
+    ollama_local:
+      type: "openai_compatible"
+      base_url: "http://127.0.0.1:11434/v1"
+      api_key: "ollama"
+
+  # 按职责分槽位配置模型（可共用同一 provider，也可快慢分离降本提速）
+  slots:
+    performer:              # 前台表演环：流式生成口语台词 + 内嵌表情/微动作标签
+      provider: "openai_compat"
+      model: "deepseek-chat"
+      temperature: 0.8
+      max_tokens: 400
+    director:               # 后台导播环：自主切场景/运镜/白板/BGM/话题与看屏决策
+      provider: "openai_compat"
+      model: "deepseek-chat"
+      temperature: 0.5
+      max_tokens: 800
+    vision:                 # 屏幕视觉感知：需填多模态模型（如 gemini-2.5-flash / gpt-4o-mini / qwen-vl）
+      provider: "gemini_native"
+      model: "gemini-2.5-flash"
+      temperature: 0.5
+      max_tokens: 400
+    safety:                 # 出口强合规复检：优先低延迟轻量模型
+      provider: "openai_compat"
+      model: "deepseek-chat"
+      temperature: 0.0
+      max_tokens: 120
+
+autonomy:
+  auto_start: false         # 启动程序后是否直接自动开播
+  director_interval_sec: 30 # 后台导播定时巡检周期（秒）
+  dead_air_sec: 18          # 无弹幕超过 N 秒自动发起暖场/科普话题
+  max_danmaku_batch: 5      # 单轮最多聚合筛选的弹幕条数
+  stale_danmaku_sec: 45     # 超过 N 秒未处理的普通弹幕自动丢弃（SC/礼物除外）
+
+tts:
+  primary: "gpt_sovits"     # 主引擎：本地声音克隆
+  fallback: "edge_tts"      # 故障/超时自动兜底引擎
+  timeout_sec: 12
+
+  gpt_sovits:
+    api_url: "http://127.0.0.1:9880/tts"
+    text_lang: "zh"
+    media_type: "wav"
+    streaming_mode: false
+    # 按情绪标签映射不同参考音频（音频文件放入 assets/voices/）
+    emotion_refs:
+      normal:
+        ref_audio_path: "assets/voices/normal.wav"
+        prompt_text: "大家好，欢迎来到我的科技小实验室，今天我们来聊点有意思的。"
+        prompt_lang: "zh"
+      happy:
+        ref_audio_path: "assets/voices/happy.wav"
+        prompt_text: "哈哈，这个原理是不是超级巧妙，我第一次看到的时候也惊呆了！"
+        prompt_lang: "zh"
+      star_eyes:
+        ref_audio_path: "assets/voices/star_eyes.wav"
+        prompt_text: "哇塞！这个新架构的论文太酷了吧，快让我展开讲讲！"
+        prompt_lang: "zh"
+      angry:
+        ref_audio_path: "assets/voices/angry.wav"
+        prompt_text: "喂喂，这个 bug 写得也太离谱了吧，怎么能这样糊弄呢！"
+        prompt_lang: "zh"
+      cry:
+        ref_audio_path: "assets/voices/cry.wav"
+        prompt_text: "呜呜，显卡又涨价了，我的本地算力计划要延期了吗……"
+        prompt_lang: "zh"
+      blush:
+        ref_audio_path: "assets/voices/blush.wav"
+        prompt_text: "哎呀，突然这么夸我，散热风扇都要转不过来了啦。"
+        prompt_lang: "zh"
+      dark:
+        ref_audio_path: "assets/voices/dark.wav"
+        prompt_text: "沉默……刚才那条弹幕的逻辑让我 CPU 直接死锁了。"
+        prompt_lang: "zh"
+      sweat:
+        ref_audio_path: "assets/voices/sweat.wav"
+        prompt_text: "额，这道题好像稍微超纲了一点，让我赶紧查查资料救个场。"
+        prompt_lang: "zh"
+      heart_eyes:
+        ref_audio_path: "assets/voices/heart_eyes.wav"
+        prompt_text: "感谢大佬的投喂！这波支持直接把我的算力拉满啦！"
+        prompt_lang: "zh"
+
+  edge_tts:
+    voice: "zh-CN-XiaoyiNeural"
+    rate: "+5%"
+    pitch: "+2Hz"
+
+danmaku:
+  mode: "sandbox"           # sandbox (本地模拟沙盒) | bilibili (B站真实直播间)
+  bilibili:
+    connection: "web"       # web (Web 协议直连) | openlive (官方开放平台身份码)
+    web:
+      room_id: 0
+      sessdata: ""          # 可选：填写 B站浏览器 Cookie 中的 SESSDATA 以解除用户名打码
+    openlive:
+      access_key_id: ""
+      access_key_secret: ""
+      app_id: 0
+      id_code: ""           # 主播身份码
+  events:
+    handle_danmaku: true
+    handle_gift: true
+    handle_superchat: true
+    handle_guard: true
+    handle_follow: true
+    handle_enter: true
+    enter_welcome_cooldown_sec: 15
+
+vision:
+  enabled: false            # 是否开启屏幕视觉感知
+  target_mode: "window"     # window (指定窗口标题关键词) | monitor (指定显示器编号)
+  target_window_keyword: ""
+  target_monitor_index: 1
+  poll_interval_sec: 2.0    # 本地帧差检测轮询间隔
+  diff_threshold: 0.08      # 画面变化超过该比例才触发多模态解读
+  min_llm_interval_sec: 15  # 两次多模态视觉调用的最短冷却时间
+  stage_display_mode: "projection" # projection (舞台内置投影大屏) | transparent (纯透明叠 OBS)
+  preview_fps: 2            # 投影大屏推流帧率（省带宽，看PPT/网页/轻度游戏足够；可调至 5~10）
+
+search:
+  enabled: true
+  provider: "duckduckgo"    # duckduckgo (免 Key 默认) | tavily | serper | searxng
+  api_key: ""
+  base_url: ""              # 使用 searxng 时填写
+  max_results: 5
+
+safety:
+  enabled: true
+  input_anti_injection: true
+  blocklist_file: "config/safety/blocklist.txt"
+  llm_double_check: true    # 强合规双保险：开口前经 safety 模型复检
+  fallback_lines:
+    - "[sweat] 哎呀，这个话题触发了我的安全协议防火墙，我们换个更硬核的科技话题继续聊吧！"
+    - "[happy] 信号刚才被宇宙射线干扰了一下，让我重新校准一下频道，咱们接着看下一条弹幕！"
+  budget:
+    max_performer_calls_per_hour: 240
+    max_director_calls_per_hour: 120
+    max_vision_calls_per_hour: 60
+    max_safety_calls_per_hour: 300
+
+memory:
+  sqlite_path: "data/memory.db"
+  short_term_turns: 24
+  summarize_every_turns: 20

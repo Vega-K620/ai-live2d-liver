@@ -1,0 +1,64 @@
+{
+  "Version": 3,
+  "FileReferences": {
+    "Moc": "gemini.moc3",
+    "Textures": [
+      "gemini.4096/texture_00.png",
+      "gemini.4096/texture_01.png",
+      "gemini.4096/texture_02.png"
+    ],
+    "DisplayInfo": "gemini.cdi3.json",
+    "Physics": "gemini.physics3.json",
+    "Expressions": [
+      {
+        "Name": "害羞脸红",
+        "File": "blush.exp3.json"
+      },
+      {
+        "Name": "星星眼",
+        "File": "star_eyes.exp3.json"
+      },
+      {
+        "Name": "爱心眼",
+        "File": "heart_eyes.exp3.json"
+      },
+      {
+        "Name": "委屈泪眼",
+        "File": "cry.exp3.json"
+      },
+      {
+        "Name": "黑脸无语",
+        "File": "dark.exp3.json"
+      },
+      {
+        "Name": "生气鼓嘴",
+        "File": "angry.exp3.json"
+      },
+      {
+        "Name": "汗颜流汗",
+        "File": "sweat.exp3.json"
+      },
+      {
+        "Name": "眯眼开心笑",
+        "File": "happy.exp3.json"
+      }
+    ]
+  },
+  "Groups": [
+    {
+      "Target": "Parameter",
+      "Name": "EyeBlink",
+      "Ids": [
+        "ParamEyeLOpen",
+        "ParamEyeROpen"
+      ]
+    },
+    {
+      "Target": "Parameter",
+      "Name": "LipSync",
+      "Ids": [
+        "ParamMouthOpenY"
+      ]
+    }
+  ]
+}

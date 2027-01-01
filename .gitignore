@@ -1,0 +1,57 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+npm-debug.log*
+pnpm-debug.log*
+
+# Local secrets & runtime configs (keep *.example.* tracked)
+.env
+.env.*
+config/config.yaml
+config/safety/blocklist.txt
+
+# Runtime data, SQLite DB & logs
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/logs/
+*.log
+tmp/
+
+# Local heavy media & reference audio (keep .gitkeep tracked)
+assets/voices/*.wav
+assets/voices/*.mp3
+assets/voices/*.flac
+assets/bgm/*.mp3
+assets/bgm/*.wav
+assets/bgm/*.ogg
+assets/sfx/*.mp3
+assets/sfx/*.wav
+assets/sfx/*.ogg
+assets/backgrounds/*.png
+assets/backgrounds/*.jpg
+assets/backgrounds/*.jpeg
+assets/backgrounds/*.webp
+assets/backgrounds/*.mp4
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# 注意：若推送到公开 GitHub 仓库，请结合 Live2D Cubism SDK 与模型授权条款决定是否取消注释以下两行：
+# cubism/
+# model_gemini/
