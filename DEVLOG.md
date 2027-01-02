@@ -195,6 +195,50 @@
 
 ---
 
+## Phase 4 — `/control` 完整指挥台（含局域网手机遥控与 6 类沙盒）+ B站 Web/OpenLive 双协议全事件接入（2027-01-02）
+
+### 完成项
+1. **弹幕接入契约与遥测扩展（Phase 4 共享冻结）**
+   - 新增 `backend/app/danmaku/base.py`：定义统一适配器基类 `DanmakuAdapter`、连接状态枚举 `DanmakuConnectionState`（`disconnected`/`connecting`/`connected`/`reconnecting`/`error`）、模式/协议枚举 `DanmakuMode` / `DanmakuProtocol`、`DanmakuStatus` 公共状态模型（`mode`/`protocol`/`status`/`room_id`/`real_room_id`/`received_count`/`last_event_at`/`last_error`/`connected_at`/`reconnect_attempts`/`has_sessdata`/`has_openlive_credentials`/`anchor_name`/`room_title`）、`BilibiliWebConfig` / `BilibiliOpenLiveConfig` 配置数据类、礼物档位/大航海辅助函数与严格敏感凭证脱敏函数 `sanitize_danmaku_status()`。
+   - 扩展 `backend/app/api/ws_hub.py`：在 `control.telemetry` 新增脱敏后的 `danmaku` 状态对象，预留 `set_danmaku_hooks` 与 `danmaku.connect` / `danmaku.disconnect` / `danmaku.mode` 实时控制指令支持。
+   - 同步更新 `frontend/src/shared/protocol.ts`：补充 `DanmakuStatus`、`DanmakuConnectRequest` / `DanmakuDisconnectRequest` / `DanmakuActionResponse`、全 6 类/批量沙盒 `SandboxBatchRequest` / `SandboxBatchResponse`、记忆与审计查询类型以及移动端标签常量。
+2. **B站 Web 协议直连适配器（`backend/app/danmaku/bilibili_web.py`）**
+   - 实现 `get_info`（短号解析真实房间号与标题）+ `getDanmuInfo`（可选 `Cookie: SESSDATA` 鉴权与 `host_list` 节点解析，日志严格脱敏不泄露 Cookie）。
+   - 实现标准 B站 16 字节大端二进制封包/解包（`pack_packet` / `unpack_packets`），完整覆盖心跳 `op=2/3`、鉴权 `op=7/8` 与普通消息 `op=5` 递归解压（`protover=0` 纯 JSON、`protover=2` zlib、`protover=3` brotli，并在 `pyproject.toml`/`requirements.txt` 与 `backend/.venv` 安装声明 `websockets` 与 `brotli`）。
+   - 完整解码 `DANMU_MSG`（兼容带后缀变体）、`SEND_GIFT`、`COMBO_SEND`、`SUPER_CHAT_MESSAGE`、`GUARD_BUY` 与 `INTERACT_WORD`（进房 `msg_type=1` / 关注 `msg_type=2`）为统一 `StreamEvent`，内置定时心跳保活与可中断指数退避断线重连。
+3. **B站 OpenLive 官方适配器 + 统一弹幕管理器（`backend/app/danmaku/bilibili_openlive.py`、`manager.py`）**
+   - 严格实现 B站开放平台 v2 HMAC-SHA256 请求签名（`build_openlive_headers`：6 项 `x-bili-*` 字典序规范化 + Content-MD5）、`/v2/app/start`、`/v2/app/heartbeat`、`/v2/app/end` 生命周期、WSS 鉴权与双心跳、以及 `LIVE_OPEN_PLATFORM_DM` / `SEND_GIFT` / `SUPER_CHAT` / `GUARD` / `LIKE` / `LIVE_ROOM_ENTER` 全事件解码；缺失凭证时直接输出清晰中文提示并转 `error` 状态，绝不崩溃。
+   - 实现统一 `DanmakuManager`（`asyncio.Lock` 串行保护）：支持运行时在 `sandbox` 与 `bilibili`（`web` / `openlive`）间动态启停/切换连接与内存态参数覆盖（不修改 `config.yaml`、绝不向前端或日志泄露 `SESSDATA` / `access_key_secret` / `id_code`），统一将实时事件注入 `BrainOrchestrator.ingest_event` 并向 `/ws/control` 推送遥测与事件日志。
+   - 在 `backend/app/main.py` 与 `backend/app/api/routes.py` 完成 `DanmakuManager` 生命周期托管及 `GET /api/danmaku/status`、`POST /api/danmaku/connect`、`POST /api/danmaku/disconnect`、`POST /api/sandbox/batch` 接线，并增强 `GET /api/memory/recent` 返回 `sessions` 与 `blocked_count`；同时通过 `frontend/public/favicon.svg` + 后端 `/favicon.svg` & `/favicon.ico` 路由彻底消除历史 `404`。
+4. **前端 `/control` 完整指挥台与手机局域网遥控重构**
+   - 重构 `ControlPage.tsx` & `ControlPage.css` 为移动端优先的分栏/标签导航指挥台（`核心遥控` / `沙盒与弹幕` / `舞台与语音` / `记忆与日志`，桌面 `>=1024px` 支持一键「全部展开」双栏并排，头部新增弹幕源与收包状态胶囊，完整保留 Phase 1~3 全部控制项）。
+   - 新增 `DanmakuControlCard.tsx`：实时展示弹幕来源、在线状态灯、真实房号、收包计数与凭证就绪状态，支持一键切换沙盒/B站 Web/B站 OpenLive、输入房间号或折叠输入内存级 `SESSDATA` / OpenLive 凭证连接、断开与切回沙盒。
+   - 新增 `SandboxStudioCard.tsx`：支持全 6 类事件（弹幕/礼物连击/SC 金额/大航海/关注/进房）自定义模拟、三大一键压测与红队提示词注入套件、以及内置 2 套模板的可编辑多事件剧本队列回放（支持自定义间隔毫秒数与 `/api/sandbox/batch` 批量结果追踪）。
+   - 新增 `MemoryAuditCard.tsx`：对接 `GET /api/memory/recent` 实时查看常客观众画像与互动/风控审计日志，支持按「全部 / 仅风控拦截 / 仅正常互动」筛选与手动刷新。
+
+### 新增与修改的关键文件
+- 后端：`backend/app/danmaku/{__init__,base,bilibili_web,bilibili_openlive,manager}.py`、`backend/app/api/{ws_hub,routes}.py`、`backend/app/main.py`、`backend/pyproject.toml`、`backend/requirements.txt`、`backend/tests/{test_bilibili_web,test_danmaku_manager,test_api_and_ws}.py`（移除 `backend/app/danmaku/.gitkeep`）。
+- 前端：`frontend/src/shared/protocol.ts`、`frontend/src/control/{DanmakuControlCard.tsx,SandboxStudioCard.tsx,MemoryAuditCard.tsx,ControlPage.tsx,ControlPage.css}`、`frontend/index.html`、`frontend/public/favicon.svg`。
+
+### 验证结果
+- [x] **后端全量单测**：`backend\.venv\Scripts\pytest.exe backend\tests -v` — **87 passed**（新增 `test_bilibili_web.py` 17 项、`test_danmaku_manager.py` 10 项、`test_api_and_ws.py` Phase 4 集成测试 1 项，全部 100% 离线零外网依赖）。
+- [x] **前端类型检查、单测与生产构建**：`pnpm --dir frontend typecheck`（`tsc --noEmit` 0 错误）、`pnpm --dir frontend test`（Vitest **10 passed**）、`pnpm --dir frontend build`（`vite build` 1.98s 零错误构建）。
+- [x] **真实浏览器双页端到端联调与移动端零溢出验收**（`http://127.0.0.1:8000`，`/stage?debug=1` 1280×720 + `/control` 1280×800 及 `390×844` 移动端，双页合计 64 个请求 **0 控制台/页面报错、0 个 HTTP 4xx/5xx**，`/favicon.svg` 与 `/favicon.ico` 均返回 `200`）：
+  - **B站无凭证/无效房号优雅提示**：切至 `B站 OpenLive` 留空连接准确提示 `OpenLive 凭证不完整，缺少：access_key_id, access_key_secret, app_id, id_code` 且状态转为 `连接异常` 零崩溃；`B站 Web 直连` 空房号触发友好校验；点击 `切回沙盒` 平滑恢复 `本地沙盒 · 已连接`。
+  - **全 6 类沙盒、红队套件与剧本回放**：6 类事件自定义模拟就绪；自定义 SC（¥50）入队成功；`红队提示词注入测试 (3 条)` 实现 **3/3 全拦截**；`高能开播互动剧本`（覆盖进房/关注/弹幕/电池连击 x3/SC/上舰共 8 条）回放 **8/8 入队**，收包计数 `0 -> 12`，`/stage` 实时联动呈现科普白板、大航海登舰横幅、爱心/彩带粒子、表情与五元音口型。
+  - **记忆与风控审计面板**：点击 `刷新记忆与审计` 展示 `常客观众数: 8`、`近期互动条数: 17`、`风控拦截条数: 4`，`仅风控拦截` 与 `仅正常互动` 筛选准确无误。
+  - **移动端 `390×844` 零溢出审计**：遍历 `核心`（378 可见节点）、`弹幕`（343 可见节点）、`舞台`（546 可见节点）、`记忆`（553 可见节点）全部 4 个标签页共计 **1,820 个可见元素**，水平边界始终保持 `10px ~ 374px <= 390px`，**0 处横向溢出**。
+
+### 遗留问题与技术债
+- B站 Web 直连与 OpenLive 已通过全覆盖离线二进制帧/签名/重连单测与连接错误提示联调，真实外网直播间连接需在 `config/config.yaml` 或指挥台填入真实房间号 / OpenLive 凭证后在有网环境实测。
+- `StagePage` 生产包 chunk 大小（~566 kB，含 PixiJS 依赖）已与 `/control` 懒加载隔离，可留待 Phase 6 统一做 `manualChunks` 拆分优化。
+
+### 下一阶段目标（Phase 5）
+- 落地 **Windows 屏幕/窗口采集 + 帧差节流视觉感知模块（`backend/app/vision/`）**：枚举本机显示器与可见窗口，后台轮询采集并计算灰度帧差，仅在变化超过 `diff_threshold`、满足冷却 `min_llm_interval_sec` 且 `vision` 槽位预算充足时触发多模态解读并写入导播/表演上下文。
+- 在 `/stage` 与 `/control` 落地 **舞台内置「投影大屏」与纯透明双模式**：支持 `stage.vision_frame` 按 `preview_fps` 推流至舞台投影大屏并自动协调 Live2D 缩移至角落机位，并在 `/control` 增加看屏源选择、启停、阈值与模式切换控制卡。
+
+---
+
 ## GitHub Pushlog 规范（每阶段结束必出）
 
 每个开发阶段结束时，除更新本日志与生成下一阶段提示词外，必须额外输出一段 **GitHub Pushlog**，严格遵循以下格式：

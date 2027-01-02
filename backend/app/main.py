@@ -13,6 +13,7 @@ from app.api.routes import router as api_router
 from app.api.ws_hub import ConnectionHub
 from app.brain import BrainOrchestrator
 from app.config import PROJECT_ROOT, load_settings
+from app.danmaku import DanmakuManager
 from app.memory import MemoryStore
 from app.stage.debug_audio import DebugAudioStore
 from app.stage.state import StageState
@@ -57,23 +58,33 @@ def create_app(
     )
     brain.bind_hub_hooks()
 
+    danmaku_manager = DanmakuManager(
+        config=settings.config,
+        hub=hub,
+        on_event=brain.ingest_event,
+    )
+    danmaku_manager.bind_hub_hooks()
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await brain.initialize()
+        await danmaku_manager.initialize()
         autonomy_cfg = settings.config.autonomy if isinstance(settings.config.autonomy, dict) else {}
         if bool(autonomy_cfg.get("auto_start", False)):
             await brain.start()
         try:
             yield
         finally:
+            await danmaku_manager.close()
             await brain.close()
             await tts_manager.close()
 
     app = FastAPI(
         title="AI Live2D Liver Backend",
-        version="0.3.0",
+        version="0.4.0",
         description=(
-            "Phase 3 backend: Multi-slot LLM, dual-loop autonomous brain, "
+            "Phase 4 backend: Full /control LAN remote console, 6-event sandbox studio, "
+            "Bilibili Web & OpenLive dual-protocol danmaku adapters, dual-loop autonomous brain, "
             "3-layer safety guard, hourly budget limiter, web search, and SQLite memory."
         ),
         lifespan=lifespan,
@@ -95,6 +106,7 @@ def create_app(
     app.state.audio_store = audio_store
     app.state.tts_manager = tts_manager
     app.state.brain = brain
+    app.state.danmaku_manager = danmaku_manager
 
     # Mount read-only workspace assets without relocating original files
     static_mounts = [
@@ -107,6 +119,30 @@ def create_app(
             app.mount(mount_path, StaticFiles(directory=str(target_dir)), name=mount_name)
 
     app.include_router(api_router)
+
+    # Serve lightweight favicon on both /favicon.svg and /favicon.ico to avoid browser 404s
+    favicon_candidates = [
+        project_root / "frontend" / "dist" / "favicon.svg",
+        project_root / "frontend" / "public" / "favicon.svg",
+    ]
+
+    def _resolve_favicon() -> Path | None:
+        for candidate in favicon_candidates:
+            if candidate.is_file():
+                return candidate
+        return None
+
+    @app.get("/favicon.svg", include_in_schema=False)
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def serve_favicon() -> FileResponse:
+        icon_path = _resolve_favicon()
+        if icon_path is None:
+            raise HTTPException(status_code=404, detail="Favicon not found.")
+        return FileResponse(
+            str(icon_path),
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
 
     # Optional production SPA serving when frontend/dist exists
     frontend_dist = project_root / "frontend" / "dist"

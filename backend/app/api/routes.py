@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api.ws_hub import ConnectionHub
 from app.brain import BrainOrchestrator
 from app.brain.events import StreamEvent, VALID_POWER_ACTIONS
 from app.config import LoadedSettings
+from app.danmaku import DanmakuManager
 from app.stage.assets import inspect_live2d_model, scan_assets
 from app.stage.debug_audio import ALLOWED_AUDIO_EXTS, DebugAudioStore, build_vowel_demo_wav
 from app.stage.state import VALID_EXPRESSIONS, VALID_MOTIONS
@@ -58,6 +60,32 @@ class SandboxEmitBody(BaseModel):
     raw: dict[str, Any] | None = None
 
 
+class SandboxBatchItemBody(SandboxEmitBody):
+    delay_ms: int | None = None
+
+
+class SandboxBatchBody(BaseModel):
+    events: list[SandboxBatchItemBody] = Field(default_factory=list)
+    default_delay_ms: int = 0
+    stop_on_block: bool = False
+
+
+class DanmakuConnectBody(BaseModel):
+    mode: str | None = None
+    protocol: str | None = None
+    room_id: int | str | None = None
+    sessdata: str | None = None
+    access_key_id: str | None = None
+    access_key_secret: str | None = None
+    app_id: int | str | None = None
+    id_code: str | None = None
+
+
+class DanmakuDisconnectBody(BaseModel):
+    switch_to_sandbox: bool = False
+    reason: str = "manual"
+
+
 def _get_runtime(
     request: Request,
 ) -> tuple[LoadedSettings, Path, ConnectionHub, DebugAudioStore, TtsPipelineManager]:
@@ -69,17 +97,22 @@ def _get_brain(request: Request) -> BrainOrchestrator:
     return request.app.state.brain
 
 
+def _get_danmaku(request: Request) -> DanmakuManager:
+    return request.app.state.danmaku_manager
+
+
 @router.get("/api/health")
 async def get_health(request: Request) -> dict[str, Any]:
     settings, _, hub, _, tts_manager = _get_runtime(request)
     brain = _get_brain(request)
+    danmaku_manager = _get_danmaku(request)
     tts_status = tts_manager.get_status()
     brain_status = brain.get_status()
     return {
         "status": "ok",
         "service": "ai-live2d-liver",
-        "version": "0.3.0",
-        "phase": "Phase 3 — Autonomous Brain & Guardrails",
+        "version": "0.4.0",
+        "phase": "Phase 4 — Full Control Console & Bilibili Danmaku",
         "config_source": settings.config_source,
         "using_example_fallback": settings.using_example_fallback,
         "persona_id": settings.persona.id,
@@ -94,6 +127,7 @@ async def get_health(request: Request) -> dict[str, Any]:
         "safety_blocked_count": brain_status["safety_blocked_count"],
         "memory_viewer_count": brain_status["memory_viewer_count"],
         "event_queue_size": brain_status["event_queue_size"],
+        "danmaku": danmaku_manager.get_status(),
     }
 
 
@@ -165,14 +199,127 @@ async def post_brain_director(request: Request, body: BrainDirectorBody) -> dict
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.get("/api/danmaku/status")
+async def get_danmaku_status(request: Request) -> dict[str, Any]:
+    danmaku_manager = _get_danmaku(request)
+    return danmaku_manager.get_status_with_events()
+
+
+@router.post("/api/danmaku/connect")
+async def post_danmaku_connect(request: Request, body: DanmakuConnectBody) -> dict[str, Any]:
+    danmaku_manager = _get_danmaku(request)
+    return await danmaku_manager.connect(
+        mode=body.mode,
+        protocol=body.protocol,
+        room_id=body.room_id,
+        sessdata=body.sessdata,
+        access_key_id=body.access_key_id,
+        access_key_secret=body.access_key_secret,
+        app_id=body.app_id,
+        id_code=body.id_code,
+    )
+
+
+@router.post("/api/danmaku/disconnect")
+async def post_danmaku_disconnect(
+    request: Request,
+    body: DanmakuDisconnectBody | None = Body(default=None),
+) -> dict[str, Any]:
+    danmaku_manager = _get_danmaku(request)
+    switch_to_sandbox = bool(body.switch_to_sandbox) if body is not None else False
+    reason = body.reason if body is not None and body.reason else "manual"
+    return await danmaku_manager.disconnect(
+        switch_to_sandbox=switch_to_sandbox,
+        reason=reason,
+    )
+
+
 @router.post("/api/sandbox/emit")
 async def post_sandbox_emit(request: Request, body: SandboxEmitBody) -> dict[str, Any]:
     brain = _get_brain(request)
+    danmaku_manager = _get_danmaku(request)
     try:
         event = StreamEvent.from_dict(body.model_dump(exclude_none=True))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await danmaku_manager.record_sandbox_event(event)
     return await brain.ingest_event(event)
+
+
+@router.post("/api/sandbox/batch")
+async def post_sandbox_batch(request: Request, body: SandboxBatchBody) -> dict[str, Any]:
+    brain = _get_brain(request)
+    danmaku_manager = _get_danmaku(request)
+    if not body.events:
+        raise HTTPException(status_code=400, detail="Batch 'events' list must be non-empty.")
+    if len(body.events) > 50:
+        raise HTTPException(status_code=400, detail="Batch 'events' cannot exceed 50 items.")
+
+    default_delay = max(0, min(5000, int(body.default_delay_ms or 0)))
+    results: list[dict[str, Any]] = []
+    accepted_count = 0
+    blocked_count = 0
+    throttled_count = 0
+    last_queue_size = brain.event_queue.size
+
+    for idx, item in enumerate(body.events):
+        if idx > 0:
+            raw_delay = item.delay_ms if item.delay_ms is not None else default_delay
+            step_delay_ms = max(0, min(5000, int(raw_delay or 0)))
+            if step_delay_ms > 0:
+                await asyncio.sleep(step_delay_ms / 1000.0)
+
+        try:
+            event = StreamEvent.from_dict(
+                item.model_dump(exclude={"delay_ms"}, exclude_none=True)
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid event at index {idx}: {exc}",
+            ) from exc
+
+        await danmaku_manager.record_sandbox_event(event)
+        outcome = await brain.ingest_event(event)
+
+        is_blocked = bool(outcome.get("blocked", False))
+        is_accepted = bool(outcome.get("accepted", False)) and not is_blocked
+        if is_blocked:
+            blocked_count += 1
+        elif is_accepted:
+            accepted_count += 1
+        else:
+            throttled_count += 1
+
+        if outcome.get("queue_size") is not None:
+            last_queue_size = int(outcome["queue_size"])
+
+        results.append(
+            {
+                "index": idx,
+                "event_type": event.event_type.value,
+                "username": event.username,
+                "accepted": is_accepted,
+                "blocked": is_blocked,
+                "reason": outcome.get("reason"),
+                "event_id": outcome.get("event_id", event.event_id),
+                "queue_size": last_queue_size,
+                "message": outcome.get("message"),
+            }
+        )
+
+        if body.stop_on_block and is_blocked:
+            break
+
+    return {
+        "ok": True,
+        "total": len(results),
+        "accepted_count": accepted_count,
+        "blocked_count": blocked_count,
+        "throttled_count": throttled_count,
+        "queue_size": last_queue_size,
+        "results": results,
+    }
 
 
 @router.get("/api/memory/recent")
@@ -189,6 +336,8 @@ async def get_memory_recent(
             "viewer_count": 0,
             "viewers": [],
             "interactions": [],
+            "sessions": [],
+            "blocked_count": brain.safety_blocked_count,
         }
     viewer_count = await store.get_viewer_count()
     viewers = await store.list_viewers(limit=viewer_limit)
@@ -196,10 +345,14 @@ async def get_memory_recent(
         limit=interaction_limit,
         include_blocked=include_blocked,
     )
+    sessions = await store.get_recent_sessions(limit=5)
+    blocked_in_rows = sum(1 for row in interactions if row.get("blocked"))
     return {
         "viewer_count": viewer_count,
         "viewers": viewers,
         "interactions": interactions,
+        "sessions": sessions,
+        "blocked_count": max(blocked_in_rows, brain.safety_blocked_count),
     }
 
 

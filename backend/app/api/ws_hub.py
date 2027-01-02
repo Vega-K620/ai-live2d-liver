@@ -13,11 +13,14 @@ from app.brain.events import (
     VALID_POWER_ACTIONS,
     default_budget_snapshot,
 )
+from app.danmaku.base import default_danmaku_status, sanitize_danmaku_status
 from app.stage.state import StageState, now_ms
 
 SpeechCallback = Callable[[str], Awaitable[None] | None]
 TtsStatusProvider = Callable[[], dict[str, Any]]
 BrainStatusProvider = Callable[[], dict[str, Any]]
+DanmakuStatusProvider = Callable[[], dict[str, Any]]
+DanmakuControlCallback = Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None] | dict[str, Any] | None]
 PowerCallback = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None] | dict[str, Any] | None]
 DirectorCommandCallback = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None] | dict[str, Any] | None]
 SandboxEmitCallback = Callable[[StreamEvent], Awaitable[dict[str, Any] | None] | dict[str, Any] | None]
@@ -86,6 +89,13 @@ class ConnectionHub:
         self._on_power: PowerCallback | None = None
         self._on_director_command: DirectorCommandCallback | None = None
         self._on_sandbox_emit: SandboxEmitCallback | None = None
+
+        # Phase 4 danmaku telemetry defaults & hooks
+        self.danmaku_status: dict[str, Any] = default_danmaku_status()
+        self._danmaku_status_provider: DanmakuStatusProvider | None = None
+        self._on_danmaku_connect: DanmakuControlCallback | None = None
+        self._on_danmaku_disconnect: DanmakuControlCallback | None = None
+        self._on_danmaku_mode: DanmakuControlCallback | None = None
 
     def set_tts_status(
         self,
@@ -172,6 +182,22 @@ class ConnectionHub:
         self._on_director_command = on_director_command
         self._on_sandbox_emit = on_sandbox_emit
 
+    def set_danmaku_status(self, status: dict[str, Any]) -> None:
+        self.danmaku_status = sanitize_danmaku_status(status, fallback=self.danmaku_status)
+
+    def set_danmaku_hooks(
+        self,
+        *,
+        status_provider: DanmakuStatusProvider | None = None,
+        on_connect: DanmakuControlCallback | None = None,
+        on_disconnect: DanmakuControlCallback | None = None,
+        on_mode: DanmakuControlCallback | None = None,
+    ) -> None:
+        self._danmaku_status_provider = status_provider
+        self._on_danmaku_connect = on_connect
+        self._on_danmaku_disconnect = on_disconnect
+        self._on_danmaku_mode = on_mode
+
     async def connect_stage(self, websocket: WebSocket) -> None:
         await websocket.accept()
         self.stage_clients.add(websocket)
@@ -255,9 +281,20 @@ class ConnectionHub:
             "brain_last_error": self.brain_last_error,
         }
 
+    def _resolve_danmaku_telemetry(self) -> dict[str, Any]:
+        if self._danmaku_status_provider is not None:
+            try:
+                raw = self._danmaku_status_provider()
+                if isinstance(raw, dict):
+                    return sanitize_danmaku_status(raw, fallback=self.danmaku_status)
+            except Exception:
+                pass
+        return sanitize_danmaku_status(self.danmaku_status)
+
     def build_telemetry(self) -> dict[str, Any]:
         tts_info = self._resolve_tts_telemetry()
         brain_info = self._resolve_brain_telemetry()
+        danmaku_info = self._resolve_danmaku_telemetry()
         return {
             "stage_clients": len(self.stage_clients),
             "control_clients": len(self.control_clients),
@@ -279,7 +316,8 @@ class ConnectionHub:
             "event_queue_size": brain_info["event_queue_size"],
             "brain_mock_mode": brain_info["brain_mock_mode"],
             "brain_last_error": brain_info["brain_last_error"],
-            "phase": "phase3_autonomy_brain",
+            "danmaku": danmaku_info,
+            "phase": "phase4_control_danmaku",
         }
 
     async def _safe_send(self, websocket: WebSocket, message: dict[str, Any]) -> bool:
@@ -687,6 +725,24 @@ class ConnectionHub:
                 f"Sandbox emit [{event.event_type.value}] {event.username}: {event.content[:80]}",
                 meta={"event_id": event.event_id, "event_type": event.event_type.value},
             )
+            return
+
+        if msg_type == "danmaku.connect":
+            if self._on_danmaku_connect is not None:
+                await _invoke_async_hook(self._on_danmaku_connect, payload)
+            await self.broadcast_telemetry()
+            return
+
+        if msg_type == "danmaku.disconnect":
+            if self._on_danmaku_disconnect is not None:
+                await _invoke_async_hook(self._on_danmaku_disconnect, payload)
+            await self.broadcast_telemetry()
+            return
+
+        if msg_type == "danmaku.mode":
+            if self._on_danmaku_mode is not None:
+                await _invoke_async_hook(self._on_danmaku_mode, payload)
+            await self.broadcast_telemetry()
             return
 
         if sender is not None:

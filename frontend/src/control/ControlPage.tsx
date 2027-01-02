@@ -4,18 +4,26 @@ import {
   Camera,
   Check,
   Copy,
+  Database,
   ExternalLink,
   Eye,
+  LayoutGrid,
   Mic,
   Play,
+  Radio,
+  Sliders,
   Smile,
   Sparkles,
   Square,
+  Tv,
   Upload,
   VolumeX,
 } from 'lucide-react';
 import {
   CAMERA_META_LIST,
+  CONTROL_TAB_LIST,
+  DANMAKU_PROTOCOL_META,
+  DANMAKU_STATE_META,
   EXPRESSION_META_LIST,
   GAZE_META_LIST,
   MOTION_META_LIST,
@@ -25,7 +33,11 @@ import {
   type CameraPreset,
   type ConfigSummary,
   type ControlLogEntry,
+  type ControlTabId,
   type ControlTelemetry,
+  type DanmakuProtocol,
+  type DanmakuStatus,
+  type DanmakuStatusResponse,
   type ExpressionKey,
   type GazeTarget,
   type LightingState,
@@ -42,6 +54,9 @@ import {
 import { ReconnectingWsClient, type WsConnectionStatus } from '../shared/wsClient';
 import { AudioMixerCard } from './AudioMixerCard';
 import { BrainControlCard } from './BrainControlCard';
+import { DanmakuControlCard } from './DanmakuControlCard';
+import { MemoryAuditCard } from './MemoryAuditCard';
+import { SandboxStudioCard } from './SandboxStudioCard';
 import { StageAtmosphereCard } from './StageAtmosphereCard';
 import { TtsControlCard, formatTtsEngineLabel } from './TtsControlCard';
 import { GiftFxControlCard, WhiteboardControlCard } from './WhiteboardGiftCard';
@@ -84,9 +99,36 @@ const DEFAULT_BGM: BgmState = {
   volume: 0.35,
 };
 
+const DEFAULT_DANMAKU: DanmakuStatus = {
+  mode: 'sandbox',
+  protocol: 'sandbox',
+  status: 'disconnected',
+  room_id: 0,
+  received_count: 0,
+};
+
+const DANMAKU_PROTOCOL_SHORT: Record<DanmakuProtocol, string> = {
+  sandbox: '本地沙盒',
+  web: 'B站 Web',
+  openlive: 'OpenLive',
+};
+
 function formatTime(ts: number): string {
   const d = new Date(ts);
   return d.toTimeString().slice(0, 8);
+}
+
+function renderTabIcon(id: ControlTabId): React.ReactElement {
+  switch (id) {
+    case 'danmaku':
+      return <Radio size={14} className="ctrl-icon-shrink" />;
+    case 'stage':
+      return <Sliders size={14} className="ctrl-icon-shrink" />;
+    case 'memory':
+      return <Database size={14} className="ctrl-icon-shrink" />;
+    default:
+      return <Tv size={14} className="ctrl-icon-shrink" />;
+  }
 }
 
 export function ControlPage(): React.ReactElement {
@@ -96,11 +138,16 @@ export function ControlPage(): React.ReactElement {
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('connecting');
   const [snapshot, setSnapshot] = useState<StageSnapshot | null>(null);
   const [telemetry, setTelemetry] = useState<ControlTelemetry | null>(null);
+  const [danmakuOverride, setDanmakuOverride] = useState<DanmakuStatus | null>(null);
   const [configSummary, setConfigSummary] = useState<ConfigSummary | null>(null);
   const [modelManifest, setModelManifest] = useState<ModelManifest | null>(null);
   const [assets, setAssets] = useState<AssetsManifest | null>(null);
   const [assetsLoading, setAssetsLoading] = useState<boolean>(false);
   const [logs, setLogs] = useState<ControlLogEntry[]>([]);
+
+  const [activeTab, setActiveTab] = useState<ControlTabId>('core');
+  const [showAllDesktop, setShowAllDesktop] = useState<boolean>(false);
+  const [memoryRefreshToken, setMemoryRefreshToken] = useState<number>(0);
 
   const [motionIntensity, setMotionIntensity] = useState<number>(1.0);
   const [cameraDurationMs, setCameraDurationMs] = useState<number>(600);
@@ -114,6 +161,10 @@ export function ControlPage(): React.ReactElement {
     window.setTimeout(() => {
       setNotice((prev) => (prev?.text === text ? null : prev));
     }, 3800);
+  }, []);
+
+  const handleEventsEmitted = useCallback(() => {
+    setMemoryRefreshToken((prev) => prev + 1);
   }, []);
 
   const loadAssets = useCallback(
@@ -143,14 +194,30 @@ export function ControlPage(): React.ReactElement {
   );
 
   useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const handleMqChange = (e: MediaQueryListEvent) => {
+      if (!e.matches) {
+        setShowAllDesktop(false);
+      }
+    };
+    mq.addEventListener('change', handleMqChange);
+    return () => mq.removeEventListener('change', handleMqChange);
+  }, []);
+
+  useEffect(() => {
     const loadMeta = async () => {
       try {
-        const [cfgRes, modelRes] = await Promise.all([
+        const [cfgRes, modelRes, danmakuRes] = await Promise.all([
           fetch('/api/config/summary'),
           fetch('/api/model'),
+          fetch('/api/danmaku/status').catch(() => null),
         ]);
         if (cfgRes.ok) setConfigSummary((await cfgRes.json()) as ConfigSummary);
         if (modelRes.ok) setModelManifest((await modelRes.json()) as ModelManifest);
+        if (danmakuRes && danmakuRes.ok) {
+          setDanmakuOverride((await danmakuRes.json()) as DanmakuStatusResponse);
+        }
       } catch {
         // Ignore transient startup failure
       }
@@ -166,7 +233,11 @@ export function ControlPage(): React.ReactElement {
       if (msg.type === 'stage.snapshot') {
         setSnapshot(msg.payload as unknown as StageSnapshot);
       } else if (msg.type === 'control.telemetry') {
-        setTelemetry(msg.payload as unknown as ControlTelemetry);
+        const nextTelemetry = msg.payload as unknown as ControlTelemetry;
+        setTelemetry(nextTelemetry);
+        if (nextTelemetry.danmaku) {
+          setDanmakuOverride(nextTelemetry.danmaku);
+        }
       } else if (msg.type === 'control.log') {
         const entry: ControlLogEntry = {
           ts: msg.ts,
@@ -197,6 +268,24 @@ export function ControlPage(): React.ReactElement {
     },
     [pushNotice],
   );
+
+  const handleSelectTab = (tabId: ControlTabId) => {
+    setShowAllDesktop(false);
+    setActiveTab(tabId);
+    if (tabId === 'memory') {
+      setMemoryRefreshToken((prev) => prev + 1);
+    }
+  };
+
+  const handleToggleShowAllDesktop = () => {
+    setShowAllDesktop((prev) => {
+      const next = !prev;
+      if (next) {
+        setMemoryRefreshToken((n) => n + 1);
+      }
+      return next;
+    });
+  };
 
   const handleExpression = (expression: ExpressionKey) => {
     sendCommand('live2d.expression', { expression });
@@ -333,6 +422,374 @@ export function ControlPage(): React.ReactElement {
   const eventQueueSize = telemetry?.event_queue_size ?? 0;
   const brainLastError = telemetry?.brain_last_error ?? null;
 
+  const danmakuStatus: DanmakuStatus = danmakuOverride ?? telemetry?.danmaku ?? DEFAULT_DANMAKU;
+  const danmakuStateMeta =
+    DANMAKU_STATE_META[danmakuStatus.status] ?? DANMAKU_STATE_META.disconnected;
+  const danmakuProtoMeta =
+    DANMAKU_PROTOCOL_META[danmakuStatus.protocol] ?? DANMAKU_PROTOCOL_META.sandbox;
+  const danmakuProtoShort =
+    DANMAKU_PROTOCOL_SHORT[danmakuStatus.protocol] ?? danmakuProtoMeta.label;
+
+  const expressionsCard = (
+    <section className="ctrl-card">
+      <div className="ctrl-card-head">
+        <h2 className="ctrl-card-title">
+          <Smile size={16} />
+          <span>内置表情平滑切换（8 种 + 默认）</span>
+        </h2>
+        <span className="ctrl-card-meta">当前：{activeExpression}</span>
+      </div>
+      <div className="ctrl-btn-grid-3">
+        {EXPRESSION_META_LIST.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            className={`ctrl-btn ${activeExpression === item.key ? 'active' : ''}`}
+            onClick={() => handleExpression(item.key)}
+          >
+            <span className="ctrl-truncate">{item.label}</span>
+            <span className="ctrl-btn-sub">
+              {item.key === 'happy' ? '闭眼暂停眨眼 · 限幅' : item.key}
+            </span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+
+  const motionsCard = (
+    <section className="ctrl-card">
+      <div className="ctrl-card-head">
+        <h2 className="ctrl-card-title">
+          <Sparkles size={16} />
+          <span>程序化语义微动作（带动头发与衣摆物理）</span>
+        </h2>
+        <span className="ctrl-card-meta">强度 {motionIntensity.toFixed(1)}x</span>
+      </div>
+      <div className="ctrl-btn-grid-3">
+        {MOTION_META_LIST.map((m) => (
+          <button
+            key={m.key}
+            type="button"
+            className="ctrl-btn"
+            onClick={() => handleMotion(m.key)}
+          >
+            <span className="ctrl-truncate">{m.label}</span>
+            <span className="ctrl-btn-sub">
+              {m.hint} · {m.key}
+            </span>
+          </button>
+        ))}
+      </div>
+      <div className="ctrl-slider-row">
+        <span>动作幅度</span>
+        <input
+          type="range"
+          min={0.5}
+          max={1.6}
+          step={0.1}
+          value={motionIntensity}
+          onChange={(e) => setMotionIntensity(parseFloat(e.target.value))}
+        />
+        <span className="ctrl-slider-val">{motionIntensity.toFixed(1)}x</span>
+      </div>
+    </section>
+  );
+
+  const cameraGazeCard = (
+    <section className="ctrl-card">
+      <div className="ctrl-card-head">
+        <h2 className="ctrl-card-title">
+          <Camera size={16} />
+          <span>镜头运镜与视线目标</span>
+        </h2>
+        <span className="ctrl-card-meta">机位：{activeCamera}</span>
+      </div>
+
+      <div className="ctrl-btn-wrap">
+        {CAMERA_META_LIST.map((cam) => (
+          <button
+            key={cam.preset}
+            type="button"
+            className={`ctrl-btn inline ${activeCamera === cam.preset ? 'active' : ''}`}
+            onClick={() => handleCamera(cam.preset)}
+          >
+            <span>{cam.label}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="ctrl-slider-row">
+        <span>运镜平滑时长</span>
+        <input
+          type="range"
+          min={250}
+          max={1400}
+          step={50}
+          value={cameraDurationMs}
+          onChange={(e) => setCameraDurationMs(parseInt(e.target.value, 10))}
+        />
+        <span className="ctrl-slider-val">{cameraDurationMs} ms</span>
+      </div>
+
+      <div className="ctrl-card-head" style={{ marginTop: '4px' }}>
+        <span className="ctrl-card-title" style={{ fontSize: '13px' }}>
+          <Eye size={15} />
+          <span>视线焦点</span>
+        </span>
+        <span className="ctrl-card-meta">{activeGaze}</span>
+      </div>
+      <div className="ctrl-btn-wrap">
+        {GAZE_META_LIST.map((g) => (
+          <button
+            key={g.target}
+            type="button"
+            className={`ctrl-btn inline ${activeGaze === g.target ? 'active' : ''}`}
+            onClick={() => handleGaze(g.target)}
+          >
+            <span>{g.label}</span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+
+  const lipSyncCard = (
+    <section className="ctrl-card">
+      <div className="ctrl-card-head">
+        <h2 className="ctrl-card-title">
+          <Mic size={16} />
+          <span>五元音口型同步测试</span>
+        </h2>
+        <span className="ctrl-card-meta">{isSpeaking ? '舞台播放中…' : '待机静音'}</span>
+      </div>
+
+      <div className="ctrl-btn-wrap">
+        <button
+          type="button"
+          className="ctrl-btn inline primary"
+          onClick={() => handlePlaySampleAudio(false)}
+        >
+          <Play size={15} className="ctrl-icon-shrink" />
+          <span>内置五元音测试音 (A-I-U-E-O)</span>
+        </button>
+
+        <button
+          type="button"
+          className="ctrl-btn inline"
+          onClick={() => handlePlaySampleAudio(true)}
+          title="切换 happy 表情同时播放语音，验证闭眼不闪烁与口型安全限幅"
+        >
+          <Smile size={15} className="ctrl-icon-shrink" />
+          <span>Happy + 说话限幅联测</span>
+        </button>
+
+        <button type="button" className="ctrl-btn inline danger" onClick={handleInterruptAudio}>
+          <VolumeX size={15} className="ctrl-icon-shrink" />
+          <span>急停静音</span>
+        </button>
+      </div>
+
+      <div className="ctrl-upload-box">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="audio/*,.wav,.mp3,.ogg,.m4a,.webm,.flac"
+          style={{ display: 'none' }}
+          onChange={(e) => void handleUploadFile(e)}
+        />
+        <button
+          type="button"
+          className="ctrl-btn inline"
+          disabled={uploading}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <Upload size={15} className="ctrl-icon-shrink" />
+          <span>{uploading ? '正在上传…' : '上传音频并同步口型'}</span>
+        </button>
+        <span className="ctrl-card-meta">支持 WAV / MP3 / OGG / M4A，上传后立即在 /stage 播放</span>
+      </div>
+
+      {uploadedClips.length > 0 && (
+        <div className="ctrl-clip-list">
+          {uploadedClips.map((clip) => (
+            <div key={clip.audio_id} className="ctrl-clip-item">
+              <span className="ctrl-truncate">
+                {clip.filename} ({Math.max(1, Math.round(clip.size_bytes / 1024))} KB)
+              </span>
+              <button
+                type="button"
+                className="ctrl-btn inline compact"
+                onClick={() => handlePlayClip(clip)}
+              >
+                <Play size={13} className="ctrl-icon-shrink" />
+                <span>重播</span>
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="ctrl-toggle-row">
+        <div className="ctrl-toggle-label">
+          <span className="ctrl-toggle-title">口型驱动模式</span>
+          <span className="ctrl-toggle-desc">五元音共振峰混合 vs 纯音量包络</span>
+        </div>
+        <div className="ctrl-btn-wrap">
+          <button
+            type="button"
+            className={`ctrl-btn inline compact ${activeLipMode === 'vowel_hybrid' ? 'active' : ''}`}
+            onClick={() => handleLipSyncMode('vowel_hybrid')}
+          >
+            五元音
+          </button>
+          <button
+            type="button"
+            className={`ctrl-btn inline compact ${activeLipMode === 'volume_only' ? 'active' : ''}`}
+            onClick={() => handleLipSyncMode('volume_only')}
+          >
+            纯音量
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+
+  const obsTransparentCard = (
+    <section className="ctrl-card">
+      <div className="ctrl-card-head">
+        <h2 className="ctrl-card-title">
+          <Square size={16} />
+          <span>舞台模式与 OBS 透明叠加</span>
+        </h2>
+      </div>
+
+      <div className="ctrl-toggle-row">
+        <div className="ctrl-toggle-label">
+          <span className="ctrl-toggle-title">纯透明背景模式（OBS 扣底）</span>
+          <span className="ctrl-toggle-desc">
+            开启后 /stage 画布与文档底色完全透明，可直接叠在 OBS 游戏源上方
+          </span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={isTransparent}
+          aria-label="切换透明背景模式"
+          className={`ctrl-switch ${isTransparent ? 'on' : ''}`}
+          onClick={handleToggleTransparent}
+        >
+          <span className="ctrl-switch-thumb" />
+        </button>
+      </div>
+    </section>
+  );
+
+  const telemetryLogsCard = (
+    <section className="ctrl-card">
+      <div className="ctrl-card-head">
+        <h2 className="ctrl-card-title">
+          <Activity size={16} />
+          <span>运行遥测与事件日志</span>
+        </h2>
+        <span className="ctrl-card-meta">
+          {configSummary?.using_example_fallback
+            ? '配置回退: example.yaml'
+            : configSummary?.config_source ?? '加载中'}
+        </span>
+      </div>
+
+      <div className="ctrl-kv-grid">
+        <div className="ctrl-kv">
+          <div className="ctrl-kv-k">自主大脑 / 队列</div>
+          <div className="ctrl-kv-v">
+            {runtimeMeta.label} · 队列 {eventQueueSize}
+          </div>
+        </div>
+        <div className="ctrl-kv">
+          <div className="ctrl-kv-k">弹幕接入源 / 收包</div>
+          <div className="ctrl-kv-v">
+            {danmakuProtoShort} · {danmakuStateMeta.label} ({danmakuStatus.received_count})
+          </div>
+        </div>
+        <div className="ctrl-kv">
+          <div className="ctrl-kv-k">风控拦截 / 常客记忆</div>
+          <div className="ctrl-kv-v">
+            拦截 {safetyBlockedCount} 次 · 常客 {memoryViewerCount} 人
+          </div>
+        </div>
+        <div className="ctrl-kv">
+          <div className="ctrl-kv-k">TTS 语音引擎</div>
+          <div className="ctrl-kv-v">
+            {ttsBadge.label} · 队列 {ttsQueueSize}
+          </div>
+        </div>
+        <div className="ctrl-kv">
+          <div className="ctrl-kv-k">当前场景 / BGM</div>
+          <div className="ctrl-kv-v">
+            {activeScene.asset_name ?? activeScene.theme_id} · {activeBgm.track_name}
+          </div>
+        </div>
+        <div className="ctrl-kv">
+          <div className="ctrl-kv-k">人设卡</div>
+          <div className="ctrl-kv-v">
+            {configSummary ? `${configSummary.persona.name} (${configSummary.persona.id})` : '—'}
+          </div>
+        </div>
+        <div className="ctrl-kv">
+          <div className="ctrl-kv-k">Live2D 模型</div>
+          <div className="ctrl-kv-v">
+            {modelManifest
+              ? `${modelManifest.parameter_count} 参数 · ${modelManifest.has_physics ? '物理开启' : '无物理'}`
+              : '—'}
+          </div>
+        </div>
+        <div className="ctrl-kv">
+          <div className="ctrl-kv-k">五元音参数 / 舞台</div>
+          <div className="ctrl-kv-v">
+            {modelManifest ? `${modelManifest.vowel_params.length}/7` : '—'} · {activeExpression} ·{' '}
+            {activeCamera} · {isTransparent ? '透明' : '实景'}
+          </div>
+        </div>
+      </div>
+
+      {ttsLastError && (
+        <div className="ctrl-warn-box compact">
+          <span>TTS 最近错误：{ttsLastError}</span>
+        </div>
+      )}
+
+      {brainLastError && (
+        <div className="ctrl-warn-box compact">
+          <span>大脑最近错误：{brainLastError}</span>
+        </div>
+      )}
+
+      {danmakuStatus.last_error && (
+        <div className="ctrl-warn-box compact">
+          <span>弹幕接入错误：{danmakuStatus.last_error}</span>
+        </div>
+      )}
+
+      <div className="ctrl-log-list">
+        {logs.length === 0 ? (
+          <div className="ctrl-log-item">
+            <span className="ctrl-log-time">--:--:--</span>
+            <span>等待舞台与控制指令日志…</span>
+          </div>
+        ) : (
+          logs.map((entry, idx) => (
+            <div key={`${entry.ts}-${idx}`} className="ctrl-log-item">
+              <span className="ctrl-log-time">{formatTime(entry.ts)}</span>
+              <span className="ctrl-log-src">{entry.source}</span>
+              <span className="ctrl-log-msg">{entry.message}</span>
+            </div>
+          ))
+        )}
+      </div>
+    </section>
+  );
+
   return (
     <div className="ctrl-page">
       <div className="ctrl-shell">
@@ -342,7 +799,7 @@ export function ControlPage(): React.ReactElement {
               <h1 className="ctrl-title">
                 {configSummary?.persona.name ?? '小星'} · Live2D 舞台指挥台
               </h1>
-              <span className="ctrl-badge">Phase 3 · Autonomous Brain</span>
+              <span className="ctrl-badge">Phase 4 · Full Console &amp; Bilibili</span>
             </div>
             <p className="ctrl-subtitle">
               {configSummary?.persona.role_title ?? '全自主极客科普 AI 虚拟主播'} · 支持手机局域网实时遥控
@@ -356,6 +813,17 @@ export function ControlPage(): React.ReactElement {
             >
               <span className={`ctrl-dot ${runtimeMeta.tone}`} />
               <span>{runtimeMeta.label}</span>
+            </div>
+
+            <div
+              className={`ctrl-status-pill danmaku-${danmakuStateMeta.tone}`}
+              title={`弹幕接入：${danmakuProtoMeta.label} · ${danmakuStateMeta.label}（累计收包 ${danmakuStatus.received_count}）`}
+            >
+              <span className={`ctrl-dot ${danmakuStateMeta.tone}`} />
+              <span>
+                {danmakuProtoShort} · {danmakuStateMeta.label}
+                {danmakuStatus.room_id > 0 ? ` #${danmakuStatus.room_id}` : ''}
+              </span>
             </div>
 
             <div className="ctrl-status-pill" title="指挥台 WebSocket 连接状态">
@@ -414,415 +882,217 @@ export function ControlPage(): React.ReactElement {
           </div>
         </header>
 
+        {/* Sticky Mobile-First Top Tab Navigation */}
+        <nav className="ctrl-tab-bar" aria-label="指挥台功能分区">
+          <div className="ctrl-tab-list" role="tablist">
+            {CONTROL_TAB_LIST.map((tab) => {
+              const isSelected = !showAllDesktop && activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  aria-controls="ctrl-panel-content"
+                  className={`ctrl-tab-btn ${isSelected ? 'active' : ''}`}
+                  onClick={() => handleSelectTab(tab.id)}
+                >
+                  {renderTabIcon(tab.id)}
+                  <span className="ctrl-tab-label-full">{tab.label}</span>
+                  <span className="ctrl-tab-label-short">{tab.shortLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            className={`ctrl-tab-expand-btn ctrl-desktop-only ${showAllDesktop ? 'active' : ''}`}
+            aria-pressed={showAllDesktop}
+            onClick={handleToggleShowAllDesktop}
+            title="宽屏桌面视图：同屏展开全部控制卡片"
+          >
+            <LayoutGrid size={14} className="ctrl-icon-shrink" />
+            <span>{showAllDesktop ? '返回分页视图' : '全部展开'}</span>
+          </button>
+        </nav>
+
         {notice && <div className={`ctrl-toast ${notice.isError ? 'error' : ''}`}>{notice.text}</div>}
 
-        <div className="ctrl-grid">
-          <div className="ctrl-col-main">
-            {/* Phase 3: Autonomous Brain, Director Command, Sandbox Simulator & Budget Telemetry */}
-            <BrainControlCard
-              telemetry={telemetry}
-              onSendCommand={sendCommand}
-              onEmergencyMute={handleInterruptAudio}
-              onNotice={pushNotice}
-            />
-
-            {/* Phase 2: Tagged Text TTS Synthesize & Interrupt Panel */}
-            <TtsControlCard
-              activeExpression={activeExpression}
-              isSpeaking={isSpeaking}
-              ttsEngine={ttsEngine}
-              ttsFallbackActive={ttsFallbackActive}
-              ttsQueueSize={ttsQueueSize}
-              ttsLastError={ttsLastError}
-              onWsInterrupt={handleWsFallbackInterrupt}
-              onNotice={pushNotice}
-            />
-
-            {/* Phase 1: Expressions */}
-            <section className="ctrl-card">
-              <div className="ctrl-card-head">
-                <h2 className="ctrl-card-title">
-                  <Smile size={16} />
-                  <span>内置表情平滑切换（8 种 + 默认）</span>
-                </h2>
-                <span className="ctrl-card-meta">当前：{activeExpression}</span>
-              </div>
-              <div className="ctrl-btn-grid-3">
-                {EXPRESSION_META_LIST.map((item) => (
-                  <button
-                    key={item.key}
-                    type="button"
-                    className={`ctrl-btn ${activeExpression === item.key ? 'active' : ''}`}
-                    onClick={() => handleExpression(item.key)}
-                  >
-                    <span className="ctrl-truncate">{item.label}</span>
-                    <span className="ctrl-btn-sub">
-                      {item.key === 'happy' ? '闭眼暂停眨眼 · 限幅' : item.key}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </section>
-
-            {/* Phase 1: Semantic Motions */}
-            <section className="ctrl-card">
-              <div className="ctrl-card-head">
-                <h2 className="ctrl-card-title">
-                  <Sparkles size={16} />
-                  <span>程序化语义微动作（带动头发与衣摆物理）</span>
-                </h2>
-                <span className="ctrl-card-meta">强度 {motionIntensity.toFixed(1)}x</span>
-              </div>
-              <div className="ctrl-btn-grid-3">
-                {MOTION_META_LIST.map((m) => (
-                  <button
-                    key={m.key}
-                    type="button"
-                    className="ctrl-btn"
-                    onClick={() => handleMotion(m.key)}
-                  >
-                    <span className="ctrl-truncate">{m.label}</span>
-                    <span className="ctrl-btn-sub">
-                      {m.hint} · {m.key}
-                    </span>
-                  </button>
-                ))}
-              </div>
-              <div className="ctrl-slider-row">
-                <span>动作幅度</span>
-                <input
-                  type="range"
-                  min={0.5}
-                  max={1.6}
-                  step={0.1}
-                  value={motionIntensity}
-                  onChange={(e) => setMotionIntensity(parseFloat(e.target.value))}
+        <main id="ctrl-panel-content" className="ctrl-panel-content">
+          {showAllDesktop ? (
+            <div className="ctrl-grid">
+              <div className="ctrl-col-main">
+                <BrainControlCard
+                  telemetry={telemetry}
+                  onSendCommand={sendCommand}
+                  onEmergencyMute={handleInterruptAudio}
+                  onNotice={pushNotice}
                 />
-                <span className="ctrl-slider-val">{motionIntensity.toFixed(1)}x</span>
-              </div>
-            </section>
-
-            {/* Phase 2: Scene Theme, Local Background, Lighting & Particles */}
-            <StageAtmosphereCard
-              scene={activeScene}
-              lighting={activeLighting}
-              particles={activeParticles}
-              assets={assets}
-              assetsLoading={assetsLoading}
-              onRefreshAssets={() => void loadAssets(true)}
-              onSendCommand={sendCommand}
-            />
-
-            {/* Phase 1: Camera & Gaze */}
-            <section className="ctrl-card">
-              <div className="ctrl-card-head">
-                <h2 className="ctrl-card-title">
-                  <Camera size={16} />
-                  <span>镜头运镜与视线目标</span>
-                </h2>
-                <span className="ctrl-card-meta">机位：{activeCamera}</span>
-              </div>
-
-              <div className="ctrl-btn-wrap">
-                {CAMERA_META_LIST.map((cam) => (
-                  <button
-                    key={cam.preset}
-                    type="button"
-                    className={`ctrl-btn inline ${activeCamera === cam.preset ? 'active' : ''}`}
-                    onClick={() => handleCamera(cam.preset)}
-                  >
-                    <span>{cam.label}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="ctrl-slider-row">
-                <span>运镜平滑时长</span>
-                <input
-                  type="range"
-                  min={250}
-                  max={1400}
-                  step={50}
-                  value={cameraDurationMs}
-                  onChange={(e) => setCameraDurationMs(parseInt(e.target.value, 10))}
+                <DanmakuControlCard
+                  telemetry={telemetry}
+                  onSendCommand={sendCommand}
+                  onNotice={pushNotice}
+                  onStatusChange={setDanmakuOverride}
                 />
-                <span className="ctrl-slider-val">{cameraDurationMs} ms</span>
-              </div>
-
-              <div className="ctrl-card-head" style={{ marginTop: '4px' }}>
-                <span className="ctrl-card-title" style={{ fontSize: '13px' }}>
-                  <Eye size={15} />
-                  <span>视线焦点</span>
-                </span>
-                <span className="ctrl-card-meta">{activeGaze}</span>
-              </div>
-              <div className="ctrl-btn-wrap">
-                {GAZE_META_LIST.map((g) => (
-                  <button
-                    key={g.target}
-                    type="button"
-                    className={`ctrl-btn inline ${activeGaze === g.target ? 'active' : ''}`}
-                    onClick={() => handleGaze(g.target)}
-                  >
-                    <span>{g.label}</span>
-                  </button>
-                ))}
-              </div>
-            </section>
-          </div>
-
-          <div className="ctrl-col-side">
-            {/* Phase 2: Science Whiteboard */}
-            <WhiteboardControlCard
-              whiteboard={activeWhiteboard}
-              onSendCommand={sendCommand}
-              onNotice={pushNotice}
-            />
-
-            {/* Phase 2: BGM & SFX Mixer */}
-            <AudioMixerCard
-              bgm={activeBgm}
-              lastSfx={lastSfx}
-              assets={assets}
-              assetsLoading={assetsLoading}
-              onRefreshAssets={() => void loadAssets(true)}
-              onSendCommand={sendCommand}
-            />
-
-            {/* Phase 2: Gift Appreciation FX Simulator */}
-            <GiftFxControlCard
-              lastGiftFx={lastGiftFx}
-              onSendCommand={sendCommand}
-              onNotice={pushNotice}
-            />
-
-            {/* Phase 1: Lip-Sync Audio Tester */}
-            <section className="ctrl-card">
-              <div className="ctrl-card-head">
-                <h2 className="ctrl-card-title">
-                  <Mic size={16} />
-                  <span>五元音口型同步测试</span>
-                </h2>
-                <span className="ctrl-card-meta">{isSpeaking ? '舞台播放中…' : '待机静音'}</span>
-              </div>
-
-              <div className="ctrl-btn-wrap">
-                <button
-                  type="button"
-                  className="ctrl-btn inline primary"
-                  onClick={() => handlePlaySampleAudio(false)}
-                >
-                  <Play size={15} className="ctrl-icon-shrink" />
-                  <span>内置五元音测试音 (A-I-U-E-O)</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="ctrl-btn inline"
-                  onClick={() => handlePlaySampleAudio(true)}
-                  title="切换 happy 表情同时播放语音，验证闭眼不闪烁与口型安全限幅"
-                >
-                  <Smile size={15} className="ctrl-icon-shrink" />
-                  <span>Happy + 说话限幅联测</span>
-                </button>
-
-                <button type="button" className="ctrl-btn inline danger" onClick={handleInterruptAudio}>
-                  <VolumeX size={15} className="ctrl-icon-shrink" />
-                  <span>急停静音</span>
-                </button>
-              </div>
-
-              <div className="ctrl-upload-box">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="audio/*,.wav,.mp3,.ogg,.m4a,.webm,.flac"
-                  style={{ display: 'none' }}
-                  onChange={(e) => void handleUploadFile(e)}
+                <SandboxStudioCard
+                  onSendCommand={sendCommand}
+                  onNotice={pushNotice}
+                  onEventsEmitted={handleEventsEmitted}
                 />
-                <button
-                  type="button"
-                  className="ctrl-btn inline"
-                  disabled={uploading}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <Upload size={15} className="ctrl-icon-shrink" />
-                  <span>{uploading ? '正在上传…' : '上传音频并同步口型'}</span>
-                </button>
-                <span className="ctrl-card-meta">支持 WAV / MP3 / OGG / M4A，上传后立即在 /stage 播放</span>
+                <TtsControlCard
+                  activeExpression={activeExpression}
+                  isSpeaking={isSpeaking}
+                  ttsEngine={ttsEngine}
+                  ttsFallbackActive={ttsFallbackActive}
+                  ttsQueueSize={ttsQueueSize}
+                  ttsLastError={ttsLastError}
+                  onWsInterrupt={handleWsFallbackInterrupt}
+                  onNotice={pushNotice}
+                />
+                {expressionsCard}
+                {motionsCard}
+                <StageAtmosphereCard
+                  scene={activeScene}
+                  lighting={activeLighting}
+                  particles={activeParticles}
+                  assets={assets}
+                  assetsLoading={assetsLoading}
+                  onRefreshAssets={() => void loadAssets(true)}
+                  onSendCommand={sendCommand}
+                />
+                {cameraGazeCard}
               </div>
 
-              {uploadedClips.length > 0 && (
-                <div className="ctrl-clip-list">
-                  {uploadedClips.map((clip) => (
-                    <div key={clip.audio_id} className="ctrl-clip-item">
-                      <span className="ctrl-truncate">
-                        {clip.filename} ({Math.max(1, Math.round(clip.size_bytes / 1024))} KB)
-                      </span>
-                      <button
-                        type="button"
-                        className="ctrl-btn inline compact"
-                        onClick={() => handlePlayClip(clip)}
-                      >
-                        <Play size={13} className="ctrl-icon-shrink" />
-                        <span>重播</span>
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="ctrl-toggle-row">
-                <div className="ctrl-toggle-label">
-                  <span className="ctrl-toggle-title">口型驱动模式</span>
-                  <span className="ctrl-toggle-desc">五元音共振峰混合 vs 纯音量包络</span>
-                </div>
-                <div className="ctrl-btn-wrap">
-                  <button
-                    type="button"
-                    className={`ctrl-btn inline compact ${activeLipMode === 'vowel_hybrid' ? 'active' : ''}`}
-                    onClick={() => handleLipSyncMode('vowel_hybrid')}
-                  >
-                    五元音
-                  </button>
-                  <button
-                    type="button"
-                    className={`ctrl-btn inline compact ${activeLipMode === 'volume_only' ? 'active' : ''}`}
-                    onClick={() => handleLipSyncMode('volume_only')}
-                  >
-                    纯音量
-                  </button>
-                </div>
+              <div className="ctrl-col-side">
+                <MemoryAuditCard
+                  telemetry={telemetry}
+                  onNotice={pushNotice}
+                  refreshToken={memoryRefreshToken}
+                />
+                <WhiteboardControlCard
+                  whiteboard={activeWhiteboard}
+                  onSendCommand={sendCommand}
+                  onNotice={pushNotice}
+                />
+                <AudioMixerCard
+                  bgm={activeBgm}
+                  lastSfx={lastSfx}
+                  assets={assets}
+                  assetsLoading={assetsLoading}
+                  onRefreshAssets={() => void loadAssets(true)}
+                  onSendCommand={sendCommand}
+                />
+                <GiftFxControlCard
+                  lastGiftFx={lastGiftFx}
+                  onSendCommand={sendCommand}
+                  onNotice={pushNotice}
+                />
+                {lipSyncCard}
+                {obsTransparentCard}
+                {telemetryLogsCard}
               </div>
-            </section>
-
-            {/* Phase 1: Stage Options */}
-            <section className="ctrl-card">
-              <div className="ctrl-card-head">
-                <h2 className="ctrl-card-title">
-                  <Square size={16} />
-                  <span>舞台模式与 OBS 透明叠加</span>
-                </h2>
+            </div>
+          ) : activeTab === 'core' ? (
+            <div className="ctrl-grid">
+              <div className="ctrl-col-main">
+                <BrainControlCard
+                  telemetry={telemetry}
+                  onSendCommand={sendCommand}
+                  onEmergencyMute={handleInterruptAudio}
+                  onNotice={pushNotice}
+                />
+                <DanmakuControlCard
+                  telemetry={telemetry}
+                  onSendCommand={sendCommand}
+                  onNotice={pushNotice}
+                  onStatusChange={setDanmakuOverride}
+                />
               </div>
-
-              <div className="ctrl-toggle-row">
-                <div className="ctrl-toggle-label">
-                  <span className="ctrl-toggle-title">纯透明背景模式（OBS 扣底）</span>
-                  <span className="ctrl-toggle-desc">
-                    开启后 /stage 画布与文档底色完全透明，可直接叠在 OBS 游戏源上方
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={isTransparent}
-                  aria-label="切换透明背景模式"
-                  className={`ctrl-switch ${isTransparent ? 'on' : ''}`}
-                  onClick={handleToggleTransparent}
-                >
-                  <span className="ctrl-switch-thumb" />
-                </button>
+              <div className="ctrl-col-side">
+                {expressionsCard}
+                {motionsCard}
+                {obsTransparentCard}
               </div>
-            </section>
-
-            {/* Telemetry & Runtime Info */}
-            <section className="ctrl-card">
-              <div className="ctrl-card-head">
-                <h2 className="ctrl-card-title">
-                  <Activity size={16} />
-                  <span>运行遥测与事件日志</span>
-                </h2>
-                <span className="ctrl-card-meta">
-                  {configSummary?.using_example_fallback
-                    ? '配置回退: example.yaml'
-                    : configSummary?.config_source ?? '加载中'}
-                </span>
+            </div>
+          ) : activeTab === 'danmaku' ? (
+            <div className="ctrl-grid">
+              <div className="ctrl-col-danmaku-left">
+                <DanmakuControlCard
+                  telemetry={telemetry}
+                  onSendCommand={sendCommand}
+                  onNotice={pushNotice}
+                  onStatusChange={setDanmakuOverride}
+                />
               </div>
-
-              <div className="ctrl-kv-grid">
-                <div className="ctrl-kv">
-                  <div className="ctrl-kv-k">自主大脑 / 队列</div>
-                  <div className="ctrl-kv-v">
-                    {runtimeMeta.label} · 队列 {eventQueueSize}
-                  </div>
-                </div>
-                <div className="ctrl-kv">
-                  <div className="ctrl-kv-k">风控拦截 / 常客记忆</div>
-                  <div className="ctrl-kv-v">
-                    拦截 {safetyBlockedCount} 次 · 常客 {memoryViewerCount} 人
-                  </div>
-                </div>
-                <div className="ctrl-kv">
-                  <div className="ctrl-kv-k">TTS 语音引擎</div>
-                  <div className="ctrl-kv-v">
-                    {ttsBadge.label} · 队列 {ttsQueueSize}
-                  </div>
-                </div>
-                <div className="ctrl-kv">
-                  <div className="ctrl-kv-k">当前场景 / BGM</div>
-                  <div className="ctrl-kv-v">
-                    {activeScene.asset_name ?? activeScene.theme_id} · {activeBgm.track_name}
-                  </div>
-                </div>
-                <div className="ctrl-kv">
-                  <div className="ctrl-kv-k">人设卡</div>
-                  <div className="ctrl-kv-v">
-                    {configSummary ? `${configSummary.persona.name} (${configSummary.persona.id})` : '—'}
-                  </div>
-                </div>
-                <div className="ctrl-kv">
-                  <div className="ctrl-kv-k">Live2D 模型</div>
-                  <div className="ctrl-kv-v">
-                    {modelManifest
-                      ? `${modelManifest.parameter_count} 参数 · ${modelManifest.has_physics ? '物理开启' : '无物理'}`
-                      : '—'}
-                  </div>
-                </div>
-                <div className="ctrl-kv">
-                  <div className="ctrl-kv-k">五元音参数</div>
-                  <div className="ctrl-kv-v">
-                    {modelManifest ? `${modelManifest.vowel_params.length}/7 就绪` : '—'}
-                  </div>
-                </div>
-                <div className="ctrl-kv">
-                  <div className="ctrl-kv-k">当前舞台状态</div>
-                  <div className="ctrl-kv-v">
-                    {activeExpression} · {activeCamera} · {isTransparent ? '透明' : '实景'}
-                  </div>
-                </div>
+              <div className="ctrl-col-danmaku-right">
+                <SandboxStudioCard
+                  onSendCommand={sendCommand}
+                  onNotice={pushNotice}
+                  onEventsEmitted={handleEventsEmitted}
+                />
               </div>
-
-              {ttsLastError && (
-                <div className="ctrl-warn-box compact">
-                  <span>TTS 最近错误：{ttsLastError}</span>
-                </div>
-              )}
-
-              {brainLastError && (
-                <div className="ctrl-warn-box compact">
-                  <span>大脑最近错误：{brainLastError}</span>
-                </div>
-              )}
-
-              <div className="ctrl-log-list">
-                {logs.length === 0 ? (
-                  <div className="ctrl-log-item">
-                    <span className="ctrl-log-time">--:--:--</span>
-                    <span>等待舞台与控制指令日志…</span>
-                  </div>
-                ) : (
-                  logs.map((entry, idx) => (
-                    <div key={`${entry.ts}-${idx}`} className="ctrl-log-item">
-                      <span className="ctrl-log-time">{formatTime(entry.ts)}</span>
-                      <span className="ctrl-log-src">{entry.source}</span>
-                      <span className="ctrl-log-msg">{entry.message}</span>
-                    </div>
-                  ))
-                )}
+            </div>
+          ) : activeTab === 'stage' ? (
+            <div className="ctrl-grid">
+              <div className="ctrl-col-main">
+                <TtsControlCard
+                  activeExpression={activeExpression}
+                  isSpeaking={isSpeaking}
+                  ttsEngine={ttsEngine}
+                  ttsFallbackActive={ttsFallbackActive}
+                  ttsQueueSize={ttsQueueSize}
+                  ttsLastError={ttsLastError}
+                  onWsInterrupt={handleWsFallbackInterrupt}
+                  onNotice={pushNotice}
+                />
+                <StageAtmosphereCard
+                  scene={activeScene}
+                  lighting={activeLighting}
+                  particles={activeParticles}
+                  assets={assets}
+                  assetsLoading={assetsLoading}
+                  onRefreshAssets={() => void loadAssets(true)}
+                  onSendCommand={sendCommand}
+                />
+                {cameraGazeCard}
               </div>
-            </section>
-          </div>
-        </div>
+              <div className="ctrl-col-side">
+                <WhiteboardControlCard
+                  whiteboard={activeWhiteboard}
+                  onSendCommand={sendCommand}
+                  onNotice={pushNotice}
+                />
+                <AudioMixerCard
+                  bgm={activeBgm}
+                  lastSfx={lastSfx}
+                  assets={assets}
+                  assetsLoading={assetsLoading}
+                  onRefreshAssets={() => void loadAssets(true)}
+                  onSendCommand={sendCommand}
+                />
+                <GiftFxControlCard
+                  lastGiftFx={lastGiftFx}
+                  onSendCommand={sendCommand}
+                  onNotice={pushNotice}
+                />
+                {lipSyncCard}
+                {obsTransparentCard}
+              </div>
+            </div>
+          ) : (
+            <div className="ctrl-grid">
+              <div className="ctrl-col-main">
+                <MemoryAuditCard
+                  telemetry={telemetry}
+                  onNotice={pushNotice}
+                  refreshToken={memoryRefreshToken}
+                />
+              </div>
+              <div className="ctrl-col-side">{telemetryLogsCard}</div>
+            </div>
+          )}
+        </main>
       </div>
     </div>
   );

@@ -62,6 +62,29 @@ export type PowerAction = 'start' | 'pause' | 'resume' | 'stop';
 
 export type LlmSlotName = 'performer' | 'director' | 'vision' | 'safety';
 
+export type DanmakuMode = 'sandbox' | 'bilibili';
+
+export type DanmakuProtocol = 'sandbox' | 'web' | 'openlive';
+
+export type DanmakuConnectionState =
+  | 'disconnected'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'error';
+
+export type SandboxEventType =
+  | 'danmaku'
+  | 'gift'
+  | 'superchat'
+  | 'guard'
+  | 'follow'
+  | 'enter';
+
+export type ControlTabId = 'core' | 'danmaku' | 'stage' | 'memory';
+
+export type MemoryAuditFilter = 'all' | 'blocked' | 'allowed';
+
 export type StreamEventType =
   | 'emergency'
   | 'director_command'
@@ -188,6 +211,59 @@ export interface StageSnapshot {
   updated_at_ms: number;
 }
 
+export interface DanmakuStatus {
+  mode: DanmakuMode;
+  protocol: DanmakuProtocol;
+  status: DanmakuConnectionState;
+  room_id: number;
+  real_room_id?: number | null;
+  received_count: number;
+  last_event_at?: number | null;
+  last_error?: string | null;
+  connected_at?: number | null;
+  reconnect_attempts?: number;
+  has_sessdata?: boolean;
+  has_openlive_credentials?: boolean;
+  anchor_name?: string | null;
+  room_title?: string | null;
+}
+
+export interface DanmakuEventsConfig {
+  handle_danmaku: boolean;
+  handle_gift: boolean;
+  handle_superchat: boolean;
+  handle_guard: boolean;
+  handle_follow: boolean;
+  handle_enter: boolean;
+  enter_welcome_cooldown_sec: number;
+}
+
+export interface DanmakuStatusResponse extends DanmakuStatus {
+  events_config?: DanmakuEventsConfig;
+}
+
+export interface DanmakuConnectRequest {
+  mode?: DanmakuMode;
+  protocol?: DanmakuProtocol;
+  room_id?: number;
+  sessdata?: string;
+  access_key_id?: string;
+  access_key_secret?: string;
+  app_id?: number;
+  id_code?: string;
+}
+
+export interface DanmakuDisconnectRequest {
+  switch_to_sandbox?: boolean;
+  reason?: string;
+}
+
+export interface DanmakuActionResponse {
+  ok: boolean;
+  message?: string;
+  status: DanmakuStatus;
+}
+
 export interface ControlTelemetry {
   stage_clients: number;
   control_clients: number;
@@ -209,6 +285,7 @@ export interface ControlTelemetry {
   event_queue_size?: number;
   brain_mock_mode?: boolean;
   brain_last_error?: string | null;
+  danmaku?: DanmakuStatus;
   phase: string;
 }
 
@@ -257,6 +334,32 @@ export interface SandboxEmitResponse {
   message?: string;
 }
 
+export interface SandboxBatchItem extends SandboxEmitRequest {
+  delay_ms?: number;
+}
+
+export interface SandboxBatchRequest {
+  events: SandboxBatchItem[];
+  default_delay_ms?: number;
+  stop_on_block?: boolean;
+}
+
+export interface SandboxBatchItemResult extends SandboxEmitResponse {
+  index: number;
+  event_type: StreamEventType;
+  username: string;
+}
+
+export interface SandboxBatchResponse {
+  ok: boolean;
+  total: number;
+  accepted_count: number;
+  blocked_count: number;
+  throttled_count: number;
+  queue_size: number;
+  results: SandboxBatchItemResult[];
+}
+
 export interface BrainLlmSlotMeta {
   provider: string;
   model: string;
@@ -298,10 +401,27 @@ export interface MemoryInteractionRecord {
   created_at: string;
 }
 
+export interface MemorySessionRecord {
+  id: number;
+  started_at: string;
+  ended_at: string | null;
+  title: string;
+  summary: string;
+  highlights: string[];
+}
+
+export interface MemoryRecentQuery {
+  viewer_limit?: number;
+  interaction_limit?: number;
+  include_blocked?: boolean;
+}
+
 export interface MemoryRecentResponse {
   viewer_count: number;
   viewers: MemoryViewerRecord[];
   interactions: MemoryInteractionRecord[];
+  sessions?: MemorySessionRecord[];
+  blocked_count?: number;
 }
 
 export interface ControlLogEntry {
@@ -574,3 +694,47 @@ export const RUNTIME_STATE_META: Record<
   paused: { label: '已暂停', tone: 'warn' },
   stopped: { label: '已停止', tone: 'offline' },
 };
+
+export const DANMAKU_STATE_META: Record<
+  DanmakuConnectionState,
+  { label: string; tone: 'online' | 'warn' | 'offline' }
+> = {
+  connected: { label: '已连接', tone: 'online' },
+  connecting: { label: '连接中', tone: 'warn' },
+  reconnecting: { label: '断线重连中', tone: 'warn' },
+  disconnected: { label: '未连接', tone: 'offline' },
+  error: { label: '连接异常', tone: 'offline' },
+};
+
+export const DANMAKU_PROTOCOL_META: Record<
+  DanmakuProtocol,
+  { label: string; hint: string }
+> = {
+  sandbox: { label: '本地模拟沙盒', hint: '离线安全演练与压测' },
+  web: { label: 'B站 Web 直连', hint: '房间号 + 可选 SESSDATA' },
+  openlive: { label: 'B站 OpenLive', hint: '官方开放平台身份码' },
+};
+
+export const SANDBOX_EVENT_META_LIST: Array<{
+  event_type: SandboxEventType;
+  label: string;
+  hint: string;
+}> = [
+  { event_type: 'danmaku', label: '弹幕', hint: '普通弹幕问答' },
+  { event_type: 'gift', label: '礼物', hint: '支持连击合并与特效' },
+  { event_type: 'superchat', label: '醒目留言 SC', hint: '高优付费留言' },
+  { event_type: 'guard', label: '大航海/上舰', hint: '舰长/提督/总督' },
+  { event_type: 'follow', label: '关注', hint: '新关注冷却播报' },
+  { event_type: 'enter', label: '进房', hint: '进房欢迎冷却' },
+];
+
+export const CONTROL_TAB_LIST: Array<{
+  id: ControlTabId;
+  label: string;
+  shortLabel: string;
+}> = [
+  { id: 'core', label: '核心遥控', shortLabel: '核心' },
+  { id: 'danmaku', label: '沙盒与弹幕', shortLabel: '弹幕' },
+  { id: 'stage', label: '舞台与语音', shortLabel: '舞台' },
+  { id: 'memory', label: '记忆与日志', shortLabel: '记忆' },
+];
