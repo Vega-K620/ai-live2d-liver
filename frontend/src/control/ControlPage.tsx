@@ -24,10 +24,12 @@ import {
   CONTROL_TAB_LIST,
   DANMAKU_PROTOCOL_META,
   DANMAKU_STATE_META,
+  DEFAULT_VISION_STATUS,
   EXPRESSION_META_LIST,
   GAZE_META_LIST,
   MOTION_META_LIST,
   RUNTIME_STATE_META,
+  VISION_DISPLAY_MODE_META,
   type AssetsManifest,
   type BgmState,
   type CameraPreset,
@@ -49,6 +51,7 @@ import {
   type SceneState,
   type StageSnapshot,
   type TtsEngineName,
+  type VisionStatus,
   type WhiteboardState,
 } from '../shared/protocol';
 import { ReconnectingWsClient, type WsConnectionStatus } from '../shared/wsClient';
@@ -59,6 +62,7 @@ import { MemoryAuditCard } from './MemoryAuditCard';
 import { SandboxStudioCard } from './SandboxStudioCard';
 import { StageAtmosphereCard } from './StageAtmosphereCard';
 import { TtsControlCard, formatTtsEngineLabel } from './TtsControlCard';
+import { VisionControlCard } from './VisionControlCard';
 import { GiftFxControlCard, WhiteboardControlCard } from './WhiteboardGiftCard';
 import './ControlPage.css';
 
@@ -139,6 +143,7 @@ export function ControlPage(): React.ReactElement {
   const [snapshot, setSnapshot] = useState<StageSnapshot | null>(null);
   const [telemetry, setTelemetry] = useState<ControlTelemetry | null>(null);
   const [danmakuOverride, setDanmakuOverride] = useState<DanmakuStatus | null>(null);
+  const [visionOverride, setVisionOverride] = useState<VisionStatus | null>(null);
   const [configSummary, setConfigSummary] = useState<ConfigSummary | null>(null);
   const [modelManifest, setModelManifest] = useState<ModelManifest | null>(null);
   const [assets, setAssets] = useState<AssetsManifest | null>(null);
@@ -208,15 +213,19 @@ export function ControlPage(): React.ReactElement {
   useEffect(() => {
     const loadMeta = async () => {
       try {
-        const [cfgRes, modelRes, danmakuRes] = await Promise.all([
+        const [cfgRes, modelRes, danmakuRes, visionRes] = await Promise.all([
           fetch('/api/config/summary'),
           fetch('/api/model'),
           fetch('/api/danmaku/status').catch(() => null),
+          fetch('/api/vision/status').catch(() => null),
         ]);
         if (cfgRes.ok) setConfigSummary((await cfgRes.json()) as ConfigSummary);
         if (modelRes.ok) setModelManifest((await modelRes.json()) as ModelManifest);
         if (danmakuRes && danmakuRes.ok) {
           setDanmakuOverride((await danmakuRes.json()) as DanmakuStatusResponse);
+        }
+        if (visionRes && visionRes.ok) {
+          setVisionOverride((await visionRes.json()) as VisionStatus);
         }
       } catch {
         // Ignore transient startup failure
@@ -231,12 +240,19 @@ export function ControlPage(): React.ReactElement {
     const unsubStatus = ws.onStatus(setWsStatus);
     const unsubMsg = ws.onMessage((msg) => {
       if (msg.type === 'stage.snapshot') {
-        setSnapshot(msg.payload as unknown as StageSnapshot);
+        const nextSnapshot = msg.payload as unknown as StageSnapshot;
+        setSnapshot(nextSnapshot);
+        if (nextSnapshot.vision) {
+          setVisionOverride(nextSnapshot.vision);
+        }
       } else if (msg.type === 'control.telemetry') {
         const nextTelemetry = msg.payload as unknown as ControlTelemetry;
         setTelemetry(nextTelemetry);
         if (nextTelemetry.danmaku) {
           setDanmakuOverride(nextTelemetry.danmaku);
+        }
+        if (nextTelemetry.vision) {
+          setVisionOverride(nextTelemetry.vision);
         }
       } else if (msg.type === 'control.log') {
         const entry: ControlLogEntry = {
@@ -429,6 +445,22 @@ export function ControlPage(): React.ReactElement {
     DANMAKU_PROTOCOL_META[danmakuStatus.protocol] ?? DANMAKU_PROTOCOL_META.sandbox;
   const danmakuProtoShort =
     DANMAKU_PROTOCOL_SHORT[danmakuStatus.protocol] ?? danmakuProtoMeta.label;
+
+  const visionStatus: VisionStatus =
+    visionOverride ?? telemetry?.vision ?? snapshot?.vision ?? DEFAULT_VISION_STATUS;
+  const visionModeMeta =
+    VISION_DISPLAY_MODE_META[visionStatus.mode] ?? VISION_DISPLAY_MODE_META.projection;
+  const visionLastError = visionStatus.last_error ?? null;
+  const visionPillLabel = visionStatus.enabled
+    ? visionStatus.mode === 'projection'
+      ? '看屏 · 投影大屏'
+      : '看屏 · 纯透明'
+    : '看屏待机';
+  const visionPillClass = visionStatus.enabled
+    ? visionStatus.mode === 'projection'
+      ? 'vision-projection'
+      : 'vision-transparent'
+    : 'vision-off';
 
   const expressionsCard = (
     <section className="ctrl-card">
@@ -713,6 +745,14 @@ export function ControlPage(): React.ReactElement {
           </div>
         </div>
         <div className="ctrl-kv">
+          <div className="ctrl-kv-k">屏幕视觉 / 模式</div>
+          <div className="ctrl-kv-v">
+            {visionStatus.enabled ? '已开启' : '待机'} · {visionModeMeta.shortLabel}
+            {visionStatus.target_label ? ` · ${visionStatus.target_label}` : ''}
+            {visionStatus.mock_mode ? ' · Mock' : ''}
+          </div>
+        </div>
+        <div className="ctrl-kv">
           <div className="ctrl-kv-k">风控拦截 / 常客记忆</div>
           <div className="ctrl-kv-v">
             拦截 {safetyBlockedCount} 次 · 常客 {memoryViewerCount} 人
@@ -771,6 +811,12 @@ export function ControlPage(): React.ReactElement {
         </div>
       )}
 
+      {visionLastError && (
+        <div className="ctrl-warn-box compact">
+          <span>屏幕视觉错误：{visionLastError}</span>
+        </div>
+      )}
+
       <div className="ctrl-log-list">
         {logs.length === 0 ? (
           <div className="ctrl-log-item">
@@ -799,7 +845,7 @@ export function ControlPage(): React.ReactElement {
               <h1 className="ctrl-title">
                 {configSummary?.persona.name ?? '小星'} · Live2D 舞台指挥台
               </h1>
-              <span className="ctrl-badge">Phase 4 · Full Console &amp; Bilibili</span>
+              <span className="ctrl-badge">Phase 5 · Vision &amp; Projection</span>
             </div>
             <p className="ctrl-subtitle">
               {configSummary?.persona.role_title ?? '全自主极客科普 AI 虚拟主播'} · 支持手机局域网实时遥控
@@ -824,6 +870,22 @@ export function ControlPage(): React.ReactElement {
                 {danmakuProtoShort} · {danmakuStateMeta.label}
                 {danmakuStatus.room_id > 0 ? ` #${danmakuStatus.room_id}` : ''}
               </span>
+            </div>
+
+            <div
+              className={`ctrl-status-pill ${visionPillClass}`}
+              title={
+                visionLastError
+                  ? `屏幕视觉异常：${visionLastError}`
+                  : `屏幕视觉：${visionStatus.enabled ? '已开启' : '待机'} · ${visionModeMeta.label}${visionStatus.target_label ? ` (${visionStatus.target_label})` : ''}`
+              }
+            >
+              <span
+                className={`ctrl-dot ${
+                  visionLastError ? 'warn' : visionStatus.enabled ? 'online' : 'offline'
+                }`}
+              />
+              <span>{visionPillLabel}</span>
             </div>
 
             <div className="ctrl-status-pill" title="指挥台 WebSocket 连接状态">
@@ -989,6 +1051,13 @@ export function ControlPage(): React.ReactElement {
                   onNotice={pushNotice}
                 />
                 {lipSyncCard}
+                <VisionControlCard
+                  telemetry={telemetry}
+                  visionSnapshot={visionStatus}
+                  onSendCommand={sendCommand}
+                  onNotice={pushNotice}
+                  onStatusChange={setVisionOverride}
+                />
                 {obsTransparentCard}
                 {telemetryLogsCard}
               </div>
@@ -1012,6 +1081,13 @@ export function ControlPage(): React.ReactElement {
               <div className="ctrl-col-side">
                 {expressionsCard}
                 {motionsCard}
+                <VisionControlCard
+                  telemetry={telemetry}
+                  visionSnapshot={visionStatus}
+                  onSendCommand={sendCommand}
+                  onNotice={pushNotice}
+                  onStatusChange={setVisionOverride}
+                />
                 {obsTransparentCard}
               </div>
             </div>
@@ -1045,6 +1121,13 @@ export function ControlPage(): React.ReactElement {
                   ttsLastError={ttsLastError}
                   onWsInterrupt={handleWsFallbackInterrupt}
                   onNotice={pushNotice}
+                />
+                <VisionControlCard
+                  telemetry={telemetry}
+                  visionSnapshot={visionStatus}
+                  onSendCommand={sendCommand}
+                  onNotice={pushNotice}
+                  onStatusChange={setVisionOverride}
                 />
                 <StageAtmosphereCard
                   scene={activeScene}

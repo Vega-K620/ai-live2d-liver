@@ -17,6 +17,7 @@ from app.stage.assets import inspect_live2d_model, scan_assets
 from app.stage.debug_audio import ALLOWED_AUDIO_EXTS, DebugAudioStore, build_vowel_demo_wav
 from app.stage.state import VALID_EXPRESSIONS, VALID_MOTIONS
 from app.tts import TtsPipelineManager
+from app.vision import VisionManager
 
 router = APIRouter()
 
@@ -86,6 +87,25 @@ class DanmakuDisconnectBody(BaseModel):
     reason: str = "manual"
 
 
+class VisionConfigureBody(BaseModel):
+    enabled: bool | None = None
+    mode: str | None = None
+    display_mode: str | None = None
+    target_mode: str | None = None
+    target_window_keyword: str | None = None
+    target_monitor_index: int | None = None
+    poll_interval_sec: float | None = None
+    diff_threshold: float | None = None
+    min_llm_interval_sec: float | None = None
+    preview_fps: float | None = None
+
+
+class VisionSnapshotBody(BaseModel):
+    force_llm: bool = True
+    inject_event: bool = True
+    prompt_hint: str = ""
+
+
 def _get_runtime(
     request: Request,
 ) -> tuple[LoadedSettings, Path, ConnectionHub, DebugAudioStore, TtsPipelineManager]:
@@ -101,18 +121,23 @@ def _get_danmaku(request: Request) -> DanmakuManager:
     return request.app.state.danmaku_manager
 
 
+def _get_vision(request: Request) -> VisionManager:
+    return request.app.state.vision_manager
+
+
 @router.get("/api/health")
 async def get_health(request: Request) -> dict[str, Any]:
     settings, _, hub, _, tts_manager = _get_runtime(request)
     brain = _get_brain(request)
     danmaku_manager = _get_danmaku(request)
+    vision_manager = _get_vision(request)
     tts_status = tts_manager.get_status()
     brain_status = brain.get_status()
     return {
         "status": "ok",
         "service": "ai-live2d-liver",
-        "version": "0.4.0",
-        "phase": "Phase 4 — Full Control Console & Bilibili Danmaku",
+        "version": "0.5.0",
+        "phase": "Phase 5 — Vision Perception & Dual-Mode Projection Screen",
         "config_source": settings.config_source,
         "using_example_fallback": settings.using_example_fallback,
         "persona_id": settings.persona.id,
@@ -128,6 +153,7 @@ async def get_health(request: Request) -> dict[str, Any]:
         "memory_viewer_count": brain_status["memory_viewer_count"],
         "event_queue_size": brain_status["event_queue_size"],
         "danmaku": danmaku_manager.get_status(),
+        "vision": vision_manager.get_status(),
     }
 
 
@@ -232,6 +258,37 @@ async def post_danmaku_disconnect(
         switch_to_sandbox=switch_to_sandbox,
         reason=reason,
     )
+
+
+@router.get("/api/vision/status")
+async def get_vision_status(request: Request) -> dict[str, Any]:
+    vision_manager = _get_vision(request)
+    return vision_manager.get_status()
+
+
+@router.get("/api/vision/sources")
+async def get_vision_sources(request: Request) -> dict[str, Any]:
+    vision_manager = _get_vision(request)
+    return await vision_manager.list_sources()
+
+
+@router.post("/api/vision/configure")
+async def post_vision_configure(request: Request, body: VisionConfigureBody) -> dict[str, Any]:
+    vision_manager = _get_vision(request)
+    try:
+        return await vision_manager.configure(body.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/api/vision/snapshot")
+async def post_vision_snapshot(
+    request: Request,
+    body: VisionSnapshotBody | None = Body(default=None),
+) -> dict[str, Any]:
+    vision_manager = _get_vision(request)
+    payload = body.model_dump() if body is not None else {}
+    return await vision_manager.trigger_snapshot(payload)
 
 
 @router.post("/api/sandbox/emit")

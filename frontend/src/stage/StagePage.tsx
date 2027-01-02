@@ -5,28 +5,33 @@ import { Live2DStageEngine } from '../live2d/Live2DStageEngine';
 import type { ProceduralDebugState } from '../live2d/proceduralEngine';
 import { StageAudioPlayer } from '../shared/audioPlayer';
 import { StageAudioMixer, type StageMixerState } from '../shared/stageMixer';
-import type {
-  BgmState,
-  CameraState,
-  ExpressionKey,
-  GazeTarget,
-  GiftFxPayload,
-  LightingState,
-  LipSyncMode,
-  ModelManifest,
-  MotionKey,
-  ParticlesState,
-  SceneState,
-  SfxPayload,
-  SpeechEnqueuePayload,
-  StageSnapshot,
-  WhiteboardState,
+import {
+  DEFAULT_VISION_STATUS,
+  type BgmState,
+  type CameraState,
+  type ExpressionKey,
+  type GazeTarget,
+  type GiftFxPayload,
+  type LightingState,
+  type LipSyncMode,
+  type ModelManifest,
+  type MotionKey,
+  type ParticlesState,
+  type SceneState,
+  type SfxPayload,
+  type SpeechEnqueuePayload,
+  type StageSnapshot,
+  type VisionDisplayMode,
+  type VisionFramePayload,
+  type VisionStatus,
+  type WhiteboardState,
 } from '../shared/protocol';
 import { ReconnectingWsClient, type WsConnectionStatus } from '../shared/wsClient';
 import { GiftFxBanner } from './GiftFxBanner';
 import { LightingLayer } from './LightingLayer';
 import { ParticleLayer, type ParticleBurstTrigger } from './ParticleLayer';
 import { SceneLayer } from './SceneLayer';
+import { VisionProjectionPanel } from './VisionProjectionPanel';
 import { WhiteboardCard } from './WhiteboardCard';
 import './StagePage.css';
 
@@ -60,6 +65,65 @@ const DEFAULT_BGM: BgmState = {
   volume: 0.35,
 };
 
+function mergeVisionStatus(base: VisionStatus, patch: Partial<VisionStatus>): VisionStatus {
+  const nextMode: VisionDisplayMode =
+    patch.mode === 'projection' || patch.mode === 'transparent' ? patch.mode : base.mode;
+  const nextTargetMode =
+    patch.target_mode === 'window' || patch.target_mode === 'monitor'
+      ? patch.target_mode
+      : base.target_mode;
+  const nextEnabled = typeof patch.enabled === 'boolean' ? patch.enabled : base.enabled;
+  const rawVisible = typeof patch.visible === 'boolean' ? patch.visible : base.visible;
+  const nextVisible = nextMode === 'transparent' ? false : rawVisible;
+
+  return {
+    ...base,
+    enabled: nextEnabled,
+    visible: nextVisible,
+    mode: nextMode,
+    target_mode: nextTargetMode,
+    target_window_keyword:
+      typeof patch.target_window_keyword === 'string'
+        ? patch.target_window_keyword
+        : base.target_window_keyword,
+    target_monitor_index:
+      typeof patch.target_monitor_index === 'number'
+        ? patch.target_monitor_index
+        : base.target_monitor_index,
+    target_label:
+      typeof patch.target_label === 'string' ? patch.target_label : base.target_label,
+    poll_interval_sec:
+      typeof patch.poll_interval_sec === 'number'
+        ? patch.poll_interval_sec
+        : base.poll_interval_sec,
+    diff_threshold:
+      typeof patch.diff_threshold === 'number' ? patch.diff_threshold : base.diff_threshold,
+    min_llm_interval_sec:
+      typeof patch.min_llm_interval_sec === 'number'
+        ? patch.min_llm_interval_sec
+        : base.min_llm_interval_sec,
+    preview_fps:
+      typeof patch.preview_fps === 'number' ? patch.preview_fps : base.preview_fps,
+    last_diff: typeof patch.last_diff === 'number' ? patch.last_diff : base.last_diff,
+    last_observation:
+      typeof patch.last_observation === 'string'
+        ? patch.last_observation
+        : base.last_observation,
+    last_observation_at:
+      'last_observation_at' in patch
+        ? (patch.last_observation_at ?? null)
+        : base.last_observation_at,
+    last_frame_at:
+      'last_frame_at' in patch ? (patch.last_frame_at ?? null) : base.last_frame_at,
+    last_error: 'last_error' in patch ? (patch.last_error ?? null) : base.last_error,
+    frame_width:
+      typeof patch.frame_width === 'number' ? patch.frame_width : base.frame_width,
+    frame_height:
+      typeof patch.frame_height === 'number' ? patch.frame_height : base.frame_height,
+    mock_mode: typeof patch.mock_mode === 'boolean' ? patch.mock_mode : base.mock_mode,
+  };
+}
+
 export interface StageDebugSnapshot {
   ready: boolean;
   wsStatus: WsConnectionStatus;
@@ -74,6 +138,8 @@ export interface StageDebugSnapshot {
   bgm: BgmState;
   mixerState: StageMixerState | null;
   activeGiftFx: GiftFxPayload | null;
+  vision: VisionStatus;
+  hasVisionFrame: boolean;
 }
 
 declare global {
@@ -112,6 +178,11 @@ export function StagePage(): React.ReactElement {
   const [incomingGift, setIncomingGift] = useState<GiftFxPayload | null>(null);
   const [activeGiftFx, setActiveGiftFx] = useState<GiftFxPayload | null>(null);
   const [particleBurst, setParticleBurst] = useState<ParticleBurstTrigger | null>(null);
+
+  // Phase 5 vision projection screen states
+  const [vision, setVision] = useState<VisionStatus>(DEFAULT_VISION_STATUS);
+  const [visionFrame, setVisionFrame] = useState<VisionFramePayload | null>(null);
+  const visionRef = useRef<VisionStatus>(DEFAULT_VISION_STATUS);
 
   const handleTriggerBurst = useCallback((burst: ParticleBurstTrigger) => {
     setParticleBurst(burst);
@@ -257,6 +328,17 @@ export function StagePage(): React.ReactElement {
             setBgm(syncedBgm);
             void mixer.applyBgm(syncedBgm);
           }
+          if (snap.vision) {
+            const syncedVision = mergeVisionStatus(DEFAULT_VISION_STATUS, snap.vision);
+            const effectiveVisible = syncedVision.mode === 'projection' && syncedVision.visible;
+            visionRef.current = syncedVision;
+            setVision(syncedVision);
+            if (!effectiveVisible || effectiveTransparent) {
+              setVisionFrame(null);
+            }
+          } else if (effectiveTransparent) {
+            setVisionFrame(null);
+          }
 
           firstSnapshot = false;
           break;
@@ -293,6 +375,9 @@ export function StagePage(): React.ReactElement {
           const enabled = Boolean(msg.payload.transparent ?? msg.payload.enabled);
           setTransparent(enabled);
           engine?.setTransparent(enabled);
+          if (enabled) {
+            setVisionFrame(null);
+          }
           break;
         }
         case 'stage.scene': {
@@ -376,6 +461,78 @@ export function StagePage(): React.ReactElement {
                 typeof raw.triggered_at_ms === 'number' ? raw.triggered_at_ms : Date.now(),
             };
             setIncomingGift(normalized);
+          }
+          break;
+        }
+        case 'stage.vision': {
+          const p = msg.payload as Partial<VisionStatus>;
+          const nextVision = mergeVisionStatus(visionRef.current, p);
+          visionRef.current = nextVision;
+          setVision(nextVision);
+          if (nextVision.mode === 'transparent' || !nextVision.visible) {
+            setVisionFrame(null);
+          }
+          break;
+        }
+        case 'stage.vision_frame': {
+          const raw = msg.payload as unknown as Partial<VisionFramePayload>;
+          const mode: VisionDisplayMode =
+            raw.mode === 'transparent' || raw.mode === 'projection'
+              ? raw.mode
+              : visionRef.current.mode;
+          const visible = mode === 'transparent' ? false : Boolean(raw.visible);
+          const width = typeof raw.width === 'number' && raw.width >= 0 ? raw.width : 0;
+          const height = typeof raw.height === 'number' && raw.height >= 0 ? raw.height : 0;
+          const imageB64 = typeof raw.image_b64 === 'string' ? raw.image_b64 : '';
+          const mimeType =
+            typeof raw.mime_type === 'string' && raw.mime_type.trim()
+              ? raw.mime_type.trim()
+              : 'image/jpeg';
+          const frameAt = typeof raw.frame_at === 'number' ? raw.frame_at : Date.now();
+
+          const patch: Partial<VisionStatus> = {
+            visible,
+            mode,
+            last_frame_at: visible && imageB64 ? frameAt : visionRef.current.last_frame_at,
+            frame_width: width > 0 ? width : visionRef.current.frame_width,
+            frame_height: height > 0 ? height : visionRef.current.frame_height,
+          };
+          if (typeof raw.target_label === 'string') {
+            patch.target_label = raw.target_label;
+          }
+          if (typeof raw.last_diff === 'number') {
+            patch.last_diff = raw.last_diff;
+          }
+          if (typeof raw.last_observation === 'string') {
+            patch.last_observation = raw.last_observation;
+          }
+
+          const nextVision = mergeVisionStatus(visionRef.current, patch);
+          visionRef.current = nextVision;
+          setVision(nextVision);
+
+          if (!visible || mode === 'transparent') {
+            setVisionFrame(null);
+          } else {
+            setVisionFrame({
+              visible: true,
+              mode,
+              image_b64: imageB64,
+              mime_type: mimeType,
+              width,
+              height,
+              target_label:
+                typeof raw.target_label === 'string'
+                  ? raw.target_label
+                  : nextVision.target_label,
+              last_diff:
+                typeof raw.last_diff === 'number' ? raw.last_diff : nextVision.last_diff,
+              last_observation:
+                typeof raw.last_observation === 'string'
+                  ? raw.last_observation
+                  : nextVision.last_observation,
+              frame_at: frameAt,
+            });
           }
           break;
         }
@@ -475,8 +632,16 @@ export function StagePage(): React.ReactElement {
     };
   }, [queryTransparent]);
 
-  // Expose live diagnostic getter (Phase 1 + Phase 2 telemetry) & optional ?debug=1 HUD ticker
+  // Expose live diagnostic getter (Phase 1 + Phase 2 + Phase 5 telemetry) & optional ?debug=1 HUD ticker
   useEffect(() => {
+    const hasVisionFrame = Boolean(
+      !transparent &&
+        vision.mode === 'projection' &&
+        visionFrame?.visible &&
+        visionFrame.mode === 'projection' &&
+        visionFrame.image_b64.trim().length > 0,
+    );
+
     window.__STAGE_DEBUG__ = () => ({
       ready,
       wsStatus,
@@ -491,6 +656,8 @@ export function StagePage(): React.ReactElement {
       bgm,
       mixerState: mixerRef.current ? mixerRef.current.getState() : null,
       activeGiftFx,
+      vision,
+      hasVisionFrame,
     });
 
     if (!showDebugHud) return;
@@ -515,6 +682,8 @@ export function StagePage(): React.ReactElement {
     whiteboard,
     bgm,
     activeGiftFx,
+    vision,
+    visionFrame,
   ]);
 
   const handleUnlockAudio = async () => {
@@ -531,6 +700,9 @@ export function StagePage(): React.ReactElement {
     <div className={`stage-root ${transparent ? 'is-transparent' : ''}`}>
       {/* Layer 1: Procedural & Local Background Scene (hidden when transparent === true) */}
       <SceneLayer scene={scene} transparent={transparent} />
+
+      {/* Layer 4: Built-in Vision Projection Screen (projection mode only; unmounted in transparent mode) */}
+      <VisionProjectionPanel vision={vision} frame={visionFrame} transparent={transparent} />
 
       {/* Layer 5: Live2D Cubism WebGL Canvas */}
       <div ref={containerRef} className="stage-canvas-host" data-testid="live2d-stage-canvas" />
@@ -624,6 +796,18 @@ export function StagePage(): React.ReactElement {
               {hudMixerState
                 ? `${hudMixerState.bgmTrack} (${hudMixerState.effectiveBgmGain.toFixed(2)})`
                 : bgm.track_name}
+            </span>
+          </div>
+          <div className="stage-debug-row">
+            <span>Vision</span>
+            <span>
+              {vision.mode} ·{' '}
+              {!transparent &&
+              vision.mode === 'projection' &&
+              (vision.visible || Boolean(visionFrame?.visible && visionFrame.mode === 'projection'))
+                ? 'visible'
+                : 'hidden'}{' '}
+              · {Math.round(Math.max(0, Math.min(1, vision.last_diff)) * 100)}%
             </span>
           </div>
           <div className="stage-vowel-bars">

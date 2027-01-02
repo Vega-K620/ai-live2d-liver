@@ -239,6 +239,52 @@
 
 ---
 
+## Phase 5 — Windows 屏幕/窗口采集 + 帧差节流视觉感知 + 舞台内置「投影大屏」与纯透明双模式（2027-01-02）
+
+### 完成项
+1. **共享视觉状态与协议冻结（Phase 5 契约）**
+   - 扩展 `backend/app/stage/state.py`：新增 `VALID_VISION_MODES`（`projection`/`transparent`）、`VALID_VISION_TARGET_MODES`（`window`/`monitor`）、`default_vision_state()` 与校验器 `StageState.set_vision(...)`，覆盖 `enabled`、`visible`、`mode`、`target_mode`、`target_window_keyword`、`target_monitor_index`、`target_label`、`poll_interval_sec`、`diff_threshold`、`min_llm_interval_sec`、`preview_fps`、`last_diff`、`last_observation`、`last_observation_at`、`last_frame_at`、`last_error`、`frame_width`、`frame_height`、`mock_mode`，并在 `transparent` 模式下强制保证 `visible=False`。
+   - 扩展 `backend/app/api/ws_hub.py`：在 `control.telemetry` 新增 `vision` 状态对象并将阶段标识升级为 `phase5_vision_projection`；实现 `broadcast_vision_frame()`（同步轻量元数据而不把大体积 `image_b64` 写入 `stage.snapshot`，并向 `/ws/stage` 推送 `stage.vision_frame`），补齐 `set_vision_hooks` 与 `stage.vision`、`stage.vision_frame`、`control.vision`、`vision.configure`、`vision.snapshot` 钩子。
+   - 同步更新 `frontend/src/shared/protocol.ts`：补全 `VisionDisplayMode`、`VisionTargetMode`、`VisionStatus`、`VisionFramePayload`、`VisionMonitorSource`、`VisionWindowSource`、`VisionSourceListResponse`、`VisionConfigUpdateRequest`、`VisionActionResponse`、`VisionSnapshotRequest`、`VisionSnapshotResponse` 及预设元数据常量。
+2. **Windows 采集与帧差节流视觉感知引擎（`backend/app/vision/`）**
+   - `capture.py`：实现 `MonitorInfo`、`WindowInfo`、`CapturedFrame`、`compute_frame_diff()`（灰度 `64×36` 缩略图归一化帧差，静止帧 `0.0`、场景切换 `>0.08`）、`encode_pil_image()`（RGB 等比缩放、JPEG 压缩与 Base64 编码）以及 `WindowsScreenCapturer`（`mss` 显示器采集 + 64 位安全 `ctypes.windll.user32` `EnumWindows` 可见窗口枚举 + 虚拟屏幕边界裁剪与无匹配窗口平滑回退显示器；并在 `backend/pyproject.toml`、`backend/requirements.txt` 与 `backend/.venv` 安装声明 `mss-10.2.0` 与 `Pillow-13.1.0`）。
+   - `manager.py`：实现 `VisionManager`，支持双模式舞台协同：
+     - `projection` 模式按 `preview_fps` 向 `/stage` 推送低带宽 `stage.vision_frame`，并自动记住原机位后将 Live2D 缩移至 `corner_right`；关闭看屏或切至 `transparent` 时平滑恢复原机位。
+     - `transparent` 模式立即隐藏投影大屏并开启 `stage.transparent=True` 供 OBS 纯 Alpha 叠加，同时后台采集与帧差解读持续在线。
+     - 严格执行 `diff >= diff_threshold` + `min_llm_interval_sec` 冷却 + `HourlyBudgetLimiter("vision")` 预算护栏（耗尽时平滑降级不崩溃）；通过 `MultiSlotLlmClient.complete_with_tools("vision", ..., tools=[])` 发送 OpenAI/Gemini 双兼容 `data:image/jpeg;base64,...` 多模态消息，未配置 Key 时提供确定性中文模拟观察，并将观察封装为 `EventType.VISION_UPDATE` 注入 `BrainOrchestrator`。
+3. **导播第 10 项工具 + 生命周期与 REST 接口全接线**
+   - `backend/app/tools/director_tools.py` & `backend/app/brain/director.py`：补全第 10 项导播工具 `set_vision_mode(enabled, display_mode)`（`DIRECTOR_TOOL_SCHEMAS` 扩充至 10 项），并在离线启发式导播与舞台状态摘要中支持自然语言切换投影/透明/关闭看屏。
+   - `backend/app/main.py` & `backend/app/api/routes.py`：将 `VisionManager` 接入 FastAPI `lifespan` 生命周期与 `app.state`，绑定 `DirectorToolExecutor.set_vision_mode_callback`，新增 `GET /api/vision/status`、`GET /api/vision/sources`、`POST /api/vision/configure`、`POST /api/vision/snapshot` 并在 `/api/health` 暴露 `vision` 状态（版本升级为 `0.5.0`）。
+4. **前端 `/stage` 内置投影大屏与 `/control` 看屏控制卡**
+   - `frontend/src/stage/VisionProjectionPanel.tsx` & `.css`、`StagePage.tsx` & `.css`：实现赛博玻璃拟态 16:9 投影大屏组件（`z-index: 4`，位于 `SceneLayer` 与 Live2D 前景层之间，给右侧 `corner_right` 主播预留清晰层次），支持防闪烁双缓冲 `<img>` 解码切换、顶部信号来源/分辨率/帧差胶囊、底部 2 行 AI 视觉观察角标与 360ms 平滑入退场；严格遵守双模式边界，`transparent` 模式下彻底卸载投影 DOM（0 节点残留）；同步扩展 `window.__STAGE_DEBUG__` 与 `?debug=1` HUD 视觉状态行。
+   - `frontend/src/control/VisionControlCard.tsx`、`ControlPage.tsx` & `.css`：新增看屏感知控制卡，集成看屏总开关、`舞台内置投影大屏`/`纯透明叠 OBS` 切换、本机显示器与窗口刷新下拉选择器 + 标题关键词输入、`diff_threshold`/`min_llm_interval_sec`/`preview_fps` 滑块调节、带阈值标线的实时帧差计量条、最近 AI 视觉观察摘要与「立即抓拍解读」测试按钮（含内联缩略图预览），并挂载至 `/control` 指挥台（`核心遥控`、`舞台与语音` 与桌面全展开视图），头部同步新增看屏状态胶囊。
+
+### 新增与修改的关键文件
+- 后端：`backend/app/vision/{__init__,capture,manager}.py`、`backend/app/stage/state.py`、`backend/app/api/{ws_hub,routes}.py`、`backend/app/tools/director_tools.py`、`backend/app/brain/director.py`、`backend/app/main.py`、`backend/pyproject.toml`、`backend/requirements.txt`、`backend/tests/{test_vision,test_memory_and_tools,test_api_and_ws}.py`（移除 `backend/app/vision/.gitkeep`）。
+- 前端：`frontend/src/shared/protocol.ts`、`frontend/src/stage/{VisionProjectionPanel.tsx,VisionProjectionPanel.css,StagePage.tsx,StagePage.css}`、`frontend/src/control/{VisionControlCard.tsx,ControlPage.tsx,ControlPage.css}`。
+
+### 验证结果
+- [x] **后端全量单测**：`backend\.venv\Scripts\pytest.exe backend\tests -v` — **102 passed**（新增 `test_vision.py` 14 项离线全场景单测 + `test_api_and_ws.py` Phase 5 REST/WS/导播集成测试 + `test_memory_and_tools.py` 10 项导播工具含 `set_vision_mode` 校验，100% 离线零 GUI 依赖）。
+- [x] **前端类型检查、单测与生产构建**：`pnpm --dir frontend typecheck`（`tsc --noEmit` 0 错误）、`pnpm --dir frontend test`（Vitest **10 passed**）、`pnpm --dir frontend build`（`vite build` 2.08s 零错误构建）。
+- [x] **真实浏览器双页端到端联调与移动端零溢出验收**（`http://127.0.0.1:8000`，`/stage?debug=1` `1280×720` + `/control` `1280×800` 及 `390×844` 移动端，49 个请求 **0 控制台/页面报错、0 个 HTTP 4xx/5xx**）：
+  - **本机 Windows 源枚举**：点击「刷新源」调用 `GET /api/vision/sources`（`capture_backend: "mss+win32"`），实时枚举出 1 台 4K 主屏（`显示器 1 (3840x2160)`）与 8 个本机可见窗口。
+  - **投影大屏实时推流 + 自动角落机位**：选择显示器 #1 开启 `projection` 模式后，`/stage?debug=1` 立即渲染 `[data-testid="stage-vision-projection"]`（`data-visible="true"`、`data-has-frame="true"`，活跃缓冲 `<img>` `766.93×430.81 px`，实时收到 55KB+ 压缩 JPEG 帧），同时 `camera.preset` 自动切至 `corner_right`。
+  - **立即抓拍解读双端联动**：点击「立即抓拍解读」返回 `200 OK`，在 `/control` 展示模拟视觉观察摘要与内联缩略图预览，同时在 `/stage` 投影大屏底部角标实时同步 `AI 视觉观察` 字幕。
+  - **纯透明模式零残留 + 关闭复位**：切换至 `纯透明叠 OBS` 后，`<html>`/`<body>` 切入 `stage-transparent`，投影大屏 DOM 节点数与 `SceneLayer`/`LightingLayer` 节点数均归零，`camera.preset` 自动复位回 `bust`；关闭看屏总开关后 `transparent` 恢复 `false`、舞台实景 cleanly 还原。
+  - **移动端 `390×844` 零溢出审计**：遍历 `核心`（545 节点）、`弹幕`（346 节点）、`舞台`（706 节点，含完整 `VisionControlCard`）、`记忆`（441 节点）共 **2,038 个可见元素**，最大右边界 `374px <= 390px`，**0 处横向溢出**。
+
+### 遗留问题与技术债
+- 未在 `config/config.yaml` 填入真实 `vision` 多模态模型（如 `gemini-2.5-flash` / `gpt-4o-mini`）API Key 时，系统默认走确定性本地 Mock 观察；填入真实 Key 后自动以 `data:image/jpeg;base64,...` 走真实多模态理解。
+- Windows `mss` 桌面区域截屏针对被遮挡的窗口会捕获该矩形区域当前屏幕内容（如需捕获后台完全遮挡窗口，后续可在 Phase 6 按需评估 `PrintWindow` 扩展）。
+- `StagePage` 生产包 chunk 大小（含 PixiJS 依赖）已与 `/control` 懒加载隔离，计划在 Phase 6 交付收口时统一做 `manualChunks` 拆分优化。
+
+### 下一阶段目标（Phase 6）
+- 实现 **`/control` 在线热配置编辑与人设/安全词表管理**（安全读写 `config/config.yaml`、`config/personas/*.yaml`、`config/safety/blocklist.txt`，支持前端密钥掩码保护与保存后热重载生效）。
+- 实现 **长时间无人值守压测与断线自愈**（WS/TTS/LLM/弹幕/视觉长跑稳定性、内存与音频缓存泄漏防护、`manualChunks` 前端分包优化、健康自检面板）。
+- 编写完整的 **OBS 音频/画面开播与部署指南（`docs/OBS_GUIDE.md`）**，完成 Phase 0~6 全量回归验收与交付收口。
+
+---
+
 ## GitHub Pushlog 规范（每阶段结束必出）
 
 每个开发阶段结束时，除更新本日志与生成下一阶段提示词外，必须额外输出一段 **GitHub Pushlog**，严格遵循以下格式：

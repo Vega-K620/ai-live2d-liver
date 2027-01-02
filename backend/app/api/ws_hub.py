@@ -14,13 +14,15 @@ from app.brain.events import (
     default_budget_snapshot,
 )
 from app.danmaku.base import default_danmaku_status, sanitize_danmaku_status
-from app.stage.state import StageState, now_ms
+from app.stage.state import StageState, VALID_VISION_MODES, default_vision_state, now_ms
 
 SpeechCallback = Callable[[str], Awaitable[None] | None]
 TtsStatusProvider = Callable[[], dict[str, Any]]
 BrainStatusProvider = Callable[[], dict[str, Any]]
 DanmakuStatusProvider = Callable[[], dict[str, Any]]
 DanmakuControlCallback = Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None] | dict[str, Any] | None]
+VisionStatusProvider = Callable[[], dict[str, Any]]
+VisionControlCallback = Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None] | dict[str, Any] | None]
 PowerCallback = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None] | dict[str, Any] | None]
 DirectorCommandCallback = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None] | dict[str, Any] | None]
 SandboxEmitCallback = Callable[[StreamEvent], Awaitable[dict[str, Any] | None] | dict[str, Any] | None]
@@ -96,6 +98,12 @@ class ConnectionHub:
         self._on_danmaku_connect: DanmakuControlCallback | None = None
         self._on_danmaku_disconnect: DanmakuControlCallback | None = None
         self._on_danmaku_mode: DanmakuControlCallback | None = None
+
+        # Phase 5 vision telemetry defaults & hooks
+        self.vision_status: dict[str, Any] = default_vision_state()
+        self._vision_status_provider: VisionStatusProvider | None = None
+        self._on_vision_configure: VisionControlCallback | None = None
+        self._on_vision_snapshot: VisionControlCallback | None = None
 
     def set_tts_status(
         self,
@@ -198,6 +206,26 @@ class ConnectionHub:
         self._on_danmaku_disconnect = on_disconnect
         self._on_danmaku_mode = on_mode
 
+    def set_vision_status(self, status: dict[str, Any]) -> None:
+        merged = default_vision_state()
+        merged.update(self.vision_status)
+        if isinstance(status, dict):
+            for key in merged:
+                if key in status:
+                    merged[key] = status[key]
+        self.vision_status = merged
+
+    def set_vision_hooks(
+        self,
+        *,
+        status_provider: VisionStatusProvider | None = None,
+        on_configure: VisionControlCallback | None = None,
+        on_snapshot: VisionControlCallback | None = None,
+    ) -> None:
+        self._vision_status_provider = status_provider
+        self._on_vision_configure = on_configure
+        self._on_vision_snapshot = on_snapshot
+
     async def connect_stage(self, websocket: WebSocket) -> None:
         await websocket.accept()
         self.stage_clients.add(websocket)
@@ -291,10 +319,29 @@ class ConnectionHub:
                 pass
         return sanitize_danmaku_status(self.danmaku_status)
 
+    def _resolve_vision_telemetry(self) -> dict[str, Any]:
+        merged = default_vision_state()
+        merged.update(self.vision_status)
+        if isinstance(self.state.vision, dict):
+            for key in merged:
+                if key in self.state.vision:
+                    merged[key] = self.state.vision[key]
+        if self._vision_status_provider is not None:
+            try:
+                raw = self._vision_status_provider()
+                if isinstance(raw, dict):
+                    for key in merged:
+                        if key in raw:
+                            merged[key] = raw[key]
+            except Exception:
+                pass
+        return merged
+
     def build_telemetry(self) -> dict[str, Any]:
         tts_info = self._resolve_tts_telemetry()
         brain_info = self._resolve_brain_telemetry()
         danmaku_info = self._resolve_danmaku_telemetry()
+        vision_info = self._resolve_vision_telemetry()
         return {
             "stage_clients": len(self.stage_clients),
             "control_clients": len(self.control_clients),
@@ -317,7 +364,8 @@ class ConnectionHub:
             "brain_mock_mode": brain_info["brain_mock_mode"],
             "brain_last_error": brain_info["brain_last_error"],
             "danmaku": danmaku_info,
-            "phase": "phase4_control_danmaku",
+            "vision": vision_info,
+            "phase": "phase5_vision_projection",
         }
 
     async def _safe_send(self, websocket: WebSocket, message: dict[str, Any]) -> bool:
@@ -412,6 +460,56 @@ class ConnectionHub:
         await self.broadcast_telemetry()
         await self.broadcast_log("speech", f"Interrupted / muted stage audio ({reason}).")
 
+    async def broadcast_vision_frame(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Validate, sync lightweight metadata to StageState, and push a stage.vision_frame to /ws/stage."""
+        raw_mode = str(payload.get("mode", self.state.vision.get("mode", "projection"))).strip().lower()
+        if raw_mode not in VALID_VISION_MODES:
+            raise ValueError(
+                f"Invalid vision frame mode '{raw_mode}'. Expected one of {VALID_VISION_MODES}."
+            )
+        visible = False if raw_mode == "transparent" else bool(payload.get("visible", False))
+        image_b64 = str(payload.get("image_b64", "") or "")
+        mime_type = str(payload.get("mime_type", "image/jpeg") or "image/jpeg")
+        width = max(0, int(payload.get("width", 0) or 0))
+        height = max(0, int(payload.get("height", 0) or 0))
+        target_label = str(
+            payload.get("target_label", self.state.vision.get("target_label", "")) or ""
+        )[:200]
+        last_diff = round(
+            max(0.0, min(1.0, float(payload.get("last_diff", self.state.vision.get("last_diff", 0.0)) or 0.0))),
+            4,
+        )
+        last_observation = str(
+            payload.get("last_observation", self.state.vision.get("last_observation", "")) or ""
+        )[:1000]
+        frame_at = int(payload.get("frame_at") or now_ms())
+
+        self.state.set_vision(
+            visible=visible,
+            mode=raw_mode,
+            target_label=target_label,
+            last_diff=last_diff,
+            last_observation=last_observation,
+            last_frame_at=frame_at if (visible and image_b64) else self.state.vision.get("last_frame_at"),
+            frame_width=width,
+            frame_height=height,
+        )
+
+        frame_payload: dict[str, Any] = {
+            "visible": visible,
+            "mode": raw_mode,
+            "image_b64": image_b64 if visible else "",
+            "mime_type": mime_type,
+            "width": width,
+            "height": height,
+            "target_label": target_label,
+            "last_diff": last_diff,
+            "last_observation": last_observation,
+            "frame_at": frame_at,
+        }
+        await self.broadcast_stage("stage.vision_frame", frame_payload)
+        return frame_payload
+
     async def apply_stage_command(self, msg_type: str, payload: dict[str, Any]) -> None:
         """Public entry point for internal tools (e.g., DirectorToolExecutor) to mutate and broadcast stage state."""
         await self._dispatch_stage_command(msg_type, payload, sender=None)
@@ -487,6 +585,8 @@ class ConnectionHub:
                 "bgm": "stage.bgm",
                 "sfx": "stage.sfx",
                 "gift_fx": "stage.gift_fx",
+                "vision": "stage.vision",
+                "vision_frame": "stage.vision_frame",
             }
             mapped = action_map.get(action)
             if not mapped:
@@ -725,6 +825,86 @@ class ConnectionHub:
                 f"Sandbox emit [{event.event_type.value}] {event.username}: {event.content[:80]}",
                 meta={"event_id": event.event_id, "event_type": event.event_type.value},
             )
+            return
+
+        if msg_type == "stage.vision":
+            kwargs: dict[str, Any] = {}
+            for key in (
+                "enabled",
+                "visible",
+                "mode",
+                "target_mode",
+                "target_window_keyword",
+                "target_monitor_index",
+                "target_label",
+                "poll_interval_sec",
+                "diff_threshold",
+                "min_llm_interval_sec",
+                "preview_fps",
+                "last_diff",
+                "last_observation",
+                "last_observation_at",
+                "last_frame_at",
+                "last_error",
+                "frame_width",
+                "frame_height",
+                "mock_mode",
+            ):
+                if key in payload:
+                    kwargs[key] = payload[key]
+            if not kwargs:
+                raise ValueError("stage.vision requires at least one vision state field.")
+            result = self.state.set_vision(**kwargs)
+            self.set_vision_status(result)
+            await self.broadcast_stage("stage.vision", result)
+            await self.broadcast_control("stage.snapshot", self.state.to_snapshot())
+            await self.broadcast_telemetry()
+            await self.broadcast_log(
+                "vision",
+                f"Vision stage state -> enabled={result['enabled']}, visible={result['visible']}, mode={result['mode']}",
+            )
+            return
+
+        if msg_type == "stage.vision_frame":
+            await self.broadcast_vision_frame(payload)
+            return
+
+        if msg_type in ("control.vision", "vision.configure", "vision.snapshot"):
+            action = str(payload.get("action", "")).strip().lower()
+            if msg_type == "vision.snapshot" or action == "snapshot":
+                if self._on_vision_snapshot is not None:
+                    await _invoke_async_hook(self._on_vision_snapshot, payload)
+                await self.broadcast_telemetry()
+                return
+            if self._on_vision_configure is not None:
+                await _invoke_async_hook(self._on_vision_configure, payload)
+                await self.broadcast_telemetry()
+                return
+            # Fallback when VisionManager is not yet mounted
+            fallback_kwargs: dict[str, Any] = {}
+            for key in (
+                "enabled",
+                "visible",
+                "mode",
+                "target_mode",
+                "target_window_keyword",
+                "target_monitor_index",
+                "target_label",
+                "poll_interval_sec",
+                "diff_threshold",
+                "min_llm_interval_sec",
+                "preview_fps",
+            ):
+                if key in payload and payload[key] is not None:
+                    fallback_kwargs[key] = payload[key]
+            if "display_mode" in payload and "mode" not in fallback_kwargs and payload["display_mode"] is not None:
+                fallback_kwargs["mode"] = payload["display_mode"]
+            if fallback_kwargs:
+                result = self.state.set_vision(**fallback_kwargs)
+                self.set_vision_status(result)
+                await self.broadcast_stage("stage.vision", result)
+                await self.broadcast_control("stage.snapshot", self.state.to_snapshot())
+            await self.broadcast_telemetry()
             return
 
         if msg_type == "danmaku.connect":

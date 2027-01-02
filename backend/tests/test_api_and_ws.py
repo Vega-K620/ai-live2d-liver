@@ -533,7 +533,7 @@ def test_phase4_danmaku_rest_ws_and_sandbox_batch(tmp_path: Path) -> None:
     with TestClient(app) as client:
         # 1. Health & Danmaku initial status
         health = client.get("/api/health").json()
-        assert health["version"] == "0.4.0"
+        assert health["version"] == "0.5.0"
         assert health["danmaku"]["mode"] == "sandbox"
         assert health["danmaku"]["protocol"] == "sandbox"
         assert health["danmaku"]["status"] == "connected"
@@ -594,7 +594,7 @@ def test_phase4_danmaku_rest_ws_and_sandbox_batch(tmp_path: Path) -> None:
             _ = ws_control.receive_json()  # stage.snapshot
             tel = ws_control.receive_json()
             assert tel["type"] == "control.telemetry"
-            assert tel["payload"]["phase"] == "phase4_control_danmaku"
+            assert tel["payload"]["phase"] == "phase5_vision_projection"
             assert tel["payload"]["danmaku"]["mode"] == "sandbox"
             assert "secret_cookie_val" not in str(tel)
 
@@ -638,4 +638,161 @@ def test_phase4_danmaku_rest_ws_and_sandbox_batch(tmp_path: Path) -> None:
             assert "sessions" in mem_data
 
         assert client.post("/api/brain/power", json={"action": "stop"}).json()["runtime_state"] == "stopped"
+
+
+def test_phase5_vision_rest_ws_and_director_tool(tmp_path: Path) -> None:
+    from PIL import Image
+    from app.vision.capture import MonitorInfo, WindowInfo, encode_pil_image
+
+    app = create_app(
+        config_path=tmp_path / "absent_config.yaml",
+        project_root=PROJECT_ROOT,
+        memory_db_path=tmp_path / "phase5_memory.db",
+    )
+
+    class _StubCapturer:
+        capture_backend = "stub_test"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def list_monitors(self) -> list[MonitorInfo]:
+            return [
+                MonitorInfo(
+                    index=1,
+                    label="主显示器 #1 (1920x1080)",
+                    width=1920,
+                    height=1080,
+                    left=0,
+                    top=0,
+                    is_primary=True,
+                )
+            ]
+
+        def list_windows(self) -> list[WindowInfo]:
+            return [
+                WindowInfo(
+                    hwnd=1001,
+                    title="VS Code - AI Live2D Liver",
+                    width=1280,
+                    height=720,
+                    left=100,
+                    top=80,
+                    is_minimized=False,
+                )
+            ]
+
+        def capture(
+            self,
+            *,
+            target_mode: str = "monitor",
+            monitor_index: int = 1,
+            window_keyword: str = "",
+            max_width: int = 960,
+            jpeg_quality: int = 68,
+            thumb_size: tuple[int, int] = (64, 36),
+        ):
+            self.calls += 1
+            color = (30, 80, 180) if self.calls % 2 == 1 else (220, 180, 50)
+            img = Image.new("RGB", (320, 180), color=color)
+            label = (
+                f"窗口: {window_keyword or 'VS Code - AI Live2D Liver'}"
+                if target_mode == "window"
+                else f"显示器 #{monitor_index}"
+            )
+            return encode_pil_image(
+                img,
+                target_label=label,
+                max_width=max_width,
+                jpeg_quality=jpeg_quality,
+                thumb_size=thumb_size,
+            )
+
+    app.state.vision_manager.capturer = _StubCapturer()
+
+    with TestClient(app) as client:
+        # 1. Health & /api/vision/status + /api/vision/sources
+        health = client.get("/api/health").json()
+        assert health["version"] == "0.5.0"
+        assert health["vision"]["enabled"] is False
+        assert health["vision"]["mode"] == "projection"
+
+        v_status = client.get("/api/vision/status")
+        assert v_status.status_code == 200
+        assert v_status.json()["enabled"] is False
+
+        v_sources = client.get("/api/vision/sources")
+        assert v_sources.status_code == 200
+        s_data = v_sources.json()
+        assert s_data["ok"] is True
+        assert len(s_data["monitors"]) == 1
+        assert len(s_data["windows"]) == 1
+        assert s_data["windows"][0]["title"] == "VS Code - AI Live2D Liver"
+
+        # Invalid mode -> 400
+        assert client.post("/api/vision/configure", json={"mode": "invalid"}).status_code == 400
+
+        with client.websocket_connect("/ws/stage") as ws_stage:
+            snap = ws_stage.receive_json()
+            assert snap["type"] == "stage.snapshot"
+            assert snap["payload"]["vision"]["visible"] is False
+
+            # 2. Enable projection mode via REST -> auto-shifts camera to corner_right
+            cfg_resp = client.post(
+                "/api/vision/configure",
+                json={
+                    "enabled": True,
+                    "mode": "projection",
+                    "target_mode": "window",
+                    "target_window_keyword": "VS Code",
+                    "diff_threshold": 0.05,
+                    "preview_fps": 2.0,
+                },
+            )
+            assert cfg_resp.status_code == 200
+            cfg_data = cfg_resp.json()
+            assert cfg_data["ok"] is True
+            assert cfg_data["status"]["enabled"] is True
+            assert cfg_data["status"]["visible"] is True
+            assert cfg_data["status"]["mode"] == "projection"
+
+            stage_state = client.get("/api/stage/state").json()
+            assert stage_state["camera"]["preset"] == "corner_right"
+            assert stage_state["vision"]["visible"] is True
+
+            # 3. Trigger immediate snapshot -> captures, analyzes (mock), pushes frame
+            snap_resp = client.post(
+                "/api/vision/snapshot",
+                json={"force_llm": True, "inject_event": True},
+            )
+            assert snap_resp.status_code == 200
+            snap_data = snap_resp.json()
+            assert snap_data["ok"] is True
+            assert snap_data["captured"] is True
+            assert snap_data["analyzed"] is True
+            assert snap_data["image_b64"]
+            assert snap_data["observation"]
+
+            # 4. Director tool set_vision_mode via /api/brain/director switches to transparent mode
+            dir_resp = client.post(
+                "/api/brain/director",
+                json={"command": "切透明看屏模式", "run_immediately": True},
+            )
+            assert dir_resp.status_code == 200
+            tools_called = [a["tool"] for a in dir_resp.json()["actions"]]
+            assert "set_vision_mode" in tools_called
+
+            trans_state = client.get("/api/stage/state").json()
+            assert trans_state["transparent"] is True
+            assert trans_state["vision"]["mode"] == "transparent"
+            assert trans_state["vision"]["visible"] is False
+            assert trans_state["camera"]["preset"] == "bust"
+
+            # 5. Disable vision -> cleanly restores transparent=False & stops capture loop
+            off_resp = client.post("/api/vision/configure", json={"enabled": False})
+            assert off_resp.status_code == 200
+            assert off_resp.json()["status"]["enabled"] is False
+            final_state = client.get("/api/stage/state").json()
+            assert final_state["transparent"] is False
+            assert final_state["vision"]["visible"] is False
 

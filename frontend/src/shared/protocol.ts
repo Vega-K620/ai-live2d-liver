@@ -73,6 +73,10 @@ export type DanmakuConnectionState =
   | 'reconnecting'
   | 'error';
 
+export type VisionDisplayMode = 'projection' | 'transparent';
+
+export type VisionTargetMode = 'window' | 'monitor';
+
 export type SandboxEventType =
   | 'danmaku'
   | 'gift'
@@ -186,6 +190,111 @@ export interface ReplyToRef {
   text: string;
 }
 
+export interface VisionStatus {
+  enabled: boolean;
+  visible: boolean;
+  mode: VisionDisplayMode;
+  target_mode: VisionTargetMode;
+  target_window_keyword: string;
+  target_monitor_index: number;
+  target_label: string;
+  poll_interval_sec: number;
+  diff_threshold: number;
+  min_llm_interval_sec: number;
+  preview_fps: number;
+  last_diff: number;
+  last_observation: string;
+  last_observation_at?: number | null;
+  last_frame_at?: number | null;
+  last_error?: string | null;
+  frame_width?: number;
+  frame_height?: number;
+  mock_mode?: boolean;
+}
+
+export interface VisionFramePayload {
+  visible: boolean;
+  mode: VisionDisplayMode;
+  image_b64: string;
+  mime_type?: string;
+  width: number;
+  height: number;
+  target_label?: string;
+  last_diff?: number;
+  last_observation?: string;
+  frame_at?: number;
+}
+
+export interface VisionMonitorSource {
+  index: number;
+  label: string;
+  width: number;
+  height: number;
+  left: number;
+  top: number;
+  is_primary: boolean;
+}
+
+export interface VisionWindowSource {
+  hwnd: number;
+  title: string;
+  width: number;
+  height: number;
+  left: number;
+  top: number;
+  is_minimized?: boolean;
+}
+
+export interface VisionSourceListResponse {
+  ok: boolean;
+  monitors: VisionMonitorSource[];
+  windows: VisionWindowSource[];
+  active_target_mode: VisionTargetMode;
+  active_target_label: string;
+  capture_backend: string;
+  error?: string | null;
+}
+
+export interface VisionConfigUpdateRequest {
+  enabled?: boolean;
+  mode?: VisionDisplayMode;
+  target_mode?: VisionTargetMode;
+  target_window_keyword?: string;
+  target_monitor_index?: number;
+  poll_interval_sec?: number;
+  diff_threshold?: number;
+  min_llm_interval_sec?: number;
+  preview_fps?: number;
+}
+
+export interface VisionActionResponse {
+  ok: boolean;
+  message?: string;
+  status: VisionStatus;
+}
+
+export interface VisionSnapshotRequest {
+  force_llm?: boolean;
+  inject_event?: boolean;
+  prompt_hint?: string;
+}
+
+export interface VisionSnapshotResponse {
+  ok: boolean;
+  captured: boolean;
+  analyzed: boolean;
+  mock_mode?: boolean;
+  diff?: number;
+  observation?: string;
+  target_label?: string;
+  width?: number;
+  height?: number;
+  image_b64?: string | null;
+  message?: string;
+  error?: string | null;
+  status: VisionStatus;
+}
+
 export interface StageSnapshot {
   expression: ExpressionKey;
   camera: CameraState;
@@ -207,7 +316,7 @@ export interface StageSnapshot {
   bgm: BgmState;
   last_sfx: SfxPayload | null;
   last_gift_fx: GiftFxPayload | null;
-  vision: { visible: boolean; mode: string };
+  vision: VisionStatus;
   updated_at_ms: number;
 }
 
@@ -286,6 +395,7 @@ export interface ControlTelemetry {
   brain_mock_mode?: boolean;
   brain_last_error?: string | null;
   danmaku?: DanmakuStatus;
+  vision?: VisionStatus;
   phase: string;
 }
 
@@ -738,3 +848,49 @@ export const CONTROL_TAB_LIST: Array<{
   { id: 'stage', label: '舞台与语音', shortLabel: '舞台' },
   { id: 'memory', label: '记忆与日志', shortLabel: '记忆' },
 ];
+
+export const DEFAULT_VISION_STATUS: VisionStatus = {
+  enabled: false,
+  visible: false,
+  mode: 'projection',
+  target_mode: 'window',
+  target_window_keyword: '',
+  target_monitor_index: 1,
+  target_label: '',
+  poll_interval_sec: 2.0,
+  diff_threshold: 0.08,
+  min_llm_interval_sec: 15.0,
+  preview_fps: 2.0,
+  last_diff: 0,
+  last_observation: '',
+  last_observation_at: null,
+  last_frame_at: null,
+  last_error: null,
+  frame_width: 0,
+  frame_height: 0,
+  mock_mode: false,
+};
+
+export const VISION_DISPLAY_MODE_META: Record<
+  VisionDisplayMode,
+  { label: string; shortLabel: string; hint: string }
+> = {
+  projection: {
+    label: '舞台内置投影大屏',
+    shortLabel: '投影大屏',
+    hint: '在 /stage 实时渲染预览大屏，并自动将 Live2D 缩移至角落机位',
+  },
+  transparent: {
+    label: '纯透明叠 OBS',
+    shortLabel: '纯透明 OBS',
+    hint: '彻底隐藏大屏与背景，纯 Alpha 透明叠加在 OBS 游戏/桌面源上方',
+  },
+};
+
+export const VISION_TARGET_MODE_META: Record<
+  VisionTargetMode,
+  { label: string; hint: string }
+> = {
+  window: { label: '指定窗口', hint: '按标题关键词匹配捕获可见窗口' },
+  monitor: { label: '整个显示器', hint: '按编号全屏捕获本机显示器' },
+};

@@ -17,10 +17,12 @@ from app.stage.state import (
     VALID_LIGHTING_MOODS,
     VALID_PARTICLE_PRESETS,
     VALID_SCENE_THEMES,
+    VALID_VISION_MODES,
 )
 from app.tools.web_search import WebSearchTool
 
 NoteCallback = Callable[[DirectorNote], Awaitable[None] | None]
+VisionModeCallback = Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None] | dict[str, Any] | None]
 
 DIRECTOR_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -241,6 +243,28 @@ DIRECTOR_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "set_vision_mode",
+            "description": "开启或关闭屏幕视觉感知，并切换舞台内置投影大屏（projection）或纯透明叠 OBS（transparent）模式。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "enabled": {
+                        "type": "boolean",
+                        "description": "是否开启屏幕视觉感知。",
+                    },
+                    "display_mode": {
+                        "type": "string",
+                        "enum": list(VALID_VISION_MODES),
+                        "description": "舞台展示模式：projection（内置投影大屏并自动缩移 Live2D 至角落）或 transparent（隐藏大屏并开启纯透明背景叠 OBS）。",
+                    },
+                },
+                "required": ["enabled"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "inject_director_note",
             "description": "向前台表演环递送导播小纸条，引导主播下一段暖场、科普或互动话术。",
             "parameters": {
@@ -317,13 +341,18 @@ class DirectorToolExecutor:
         *,
         search_tool: WebSearchTool | None = None,
         on_inject_note: NoteCallback | None = None,
+        on_vision_mode: VisionModeCallback | None = None,
     ) -> None:
         self.hub = hub
         self.search_tool = search_tool
         self._on_inject_note: NoteCallback | None = on_inject_note
+        self._on_vision_mode: VisionModeCallback | None = on_vision_mode
 
     def set_note_callback(self, callback: NoteCallback | None) -> None:
         self._on_inject_note = callback
+
+    def set_vision_mode_callback(self, callback: VisionModeCallback | None) -> None:
+        self._on_vision_mode = callback
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
         return copy.deepcopy(DIRECTOR_TOOL_SCHEMAS)
@@ -379,6 +408,7 @@ class DirectorToolExecutor:
             "set_bgm": self._exec_set_bgm,
             "play_sfx": self._exec_play_sfx,
             "web_search": self._exec_web_search,
+            "set_vision_mode": self._exec_set_vision_mode,
             "inject_director_note": self._exec_inject_director_note,
         }
 
@@ -646,6 +676,52 @@ class DirectorToolExecutor:
             ok=True,
             summary=summary,
             data=res,
+        )
+
+    async def _exec_set_vision_mode(
+        self,
+        args: dict[str, Any],
+        _trigger: str,
+    ) -> ToolExecutionResult:
+        payload: dict[str, Any] = {}
+        if "enabled" in args and args["enabled"] is not None:
+            payload["enabled"] = _parse_bool(args["enabled"], "enabled")
+
+        raw_mode = args.get("display_mode")
+        if raw_mode is None:
+            raw_mode = args.get("mode")
+        if raw_mode is not None:
+            norm_mode = str(raw_mode).strip().lower()
+            if norm_mode not in VALID_VISION_MODES:
+                raise ValueError(
+                    f"Invalid vision display_mode '{raw_mode}'. Expected one of {VALID_VISION_MODES}."
+                )
+            payload["mode"] = norm_mode
+
+        if not payload:
+            raise ValueError("set_vision_mode requires 'enabled' or 'display_mode'.")
+
+        if self._on_vision_mode is not None:
+            cb_res = self._on_vision_mode(payload)
+            if inspect.isawaitable(cb_res):
+                cb_res = await cb_res
+            if isinstance(cb_res, dict) and isinstance(cb_res.get("status"), dict):
+                vision_data = dict(cb_res["status"])
+            else:
+                vision_data = dict(self.hub.state.vision)
+        else:
+            await self.hub.apply_stage_command("control.vision", payload)
+            vision_data = dict(self.hub.state.vision)
+
+        enabled_flag = bool(vision_data.get("enabled", payload.get("enabled", False)))
+        mode_str = str(vision_data.get("mode", payload.get("mode", "projection")))
+        mode_label = "舞台投影大屏" if mode_str == "projection" else "纯透明叠 OBS"
+        state_label = f"已开启看屏（{mode_label}）" if enabled_flag else f"已关闭看屏（当前模式：{mode_label}）"
+        return ToolExecutionResult(
+            tool="set_vision_mode",
+            ok=True,
+            summary=state_label,
+            data=vision_data,
         )
 
     async def _exec_inject_director_note(

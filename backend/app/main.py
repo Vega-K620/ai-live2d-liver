@@ -18,6 +18,7 @@ from app.memory import MemoryStore
 from app.stage.debug_audio import DebugAudioStore
 from app.stage.state import StageState
 from app.tts import TtsPipelineManager
+from app.vision import VisionManager
 
 
 def create_app(
@@ -65,27 +66,40 @@ def create_app(
     )
     danmaku_manager.bind_hub_hooks()
 
+    vision_manager = VisionManager(
+        config=settings.config,
+        hub=hub,
+        llm_client=brain.llm_client,
+        budget_limiter=brain.budget_limiter,
+        on_event=brain.ingest_event,
+    )
+    vision_manager.bind_hub_hooks()
+    if brain.tool_executor is not None and hasattr(brain.tool_executor, "set_vision_mode_callback"):
+        brain.tool_executor.set_vision_mode_callback(vision_manager.configure)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await brain.initialize()
         await danmaku_manager.initialize()
+        await vision_manager.initialize()
         autonomy_cfg = settings.config.autonomy if isinstance(settings.config.autonomy, dict) else {}
         if bool(autonomy_cfg.get("auto_start", False)):
             await brain.start()
         try:
             yield
         finally:
+            await vision_manager.close()
             await danmaku_manager.close()
             await brain.close()
             await tts_manager.close()
 
     app = FastAPI(
         title="AI Live2D Liver Backend",
-        version="0.4.0",
+        version="0.5.0",
         description=(
-            "Phase 4 backend: Full /control LAN remote console, 6-event sandbox studio, "
-            "Bilibili Web & OpenLive dual-protocol danmaku adapters, dual-loop autonomous brain, "
-            "3-layer safety guard, hourly budget limiter, web search, and SQLite memory."
+            "Phase 5 backend: Windows screen/window capture, frame-diff throttled multimodal vision "
+            "perception, built-in stage projection & transparent dual mode, full /control console, "
+            "Bilibili Web & OpenLive adapters, dual-loop autonomous brain, safety guard, and SQLite memory."
         ),
         lifespan=lifespan,
     )
@@ -107,6 +121,7 @@ def create_app(
     app.state.tts_manager = tts_manager
     app.state.brain = brain
     app.state.danmaku_manager = danmaku_manager
+    app.state.vision_manager = vision_manager
 
     # Mount read-only workspace assets without relocating original files
     static_mounts = [

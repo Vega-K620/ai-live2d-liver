@@ -137,6 +137,7 @@ class DirectorLoop:
             f"camera={st.camera.get('preset')}, "
             f"whiteboard={'visible:' + str(st.whiteboard.get('title')) if st.whiteboard.get('visible') else 'hidden'}, "
             f"bgm={st.bgm.get('track_name')}@{st.bgm.get('volume')}, "
+            f"vision={'on:' + str(st.vision.get('mode')) if st.vision.get('enabled') else 'off'}, "
             f"speaking={st.speaking}"
         )
 
@@ -339,7 +340,15 @@ class DirectorLoop:
         elif any(k in lowered for k in ("白板", "黑板", "板书", "话题卡", "科普", "暖场", "whiteboard")):
             calls.append(("update_whiteboard", self._build_whiteboard_for_text(text)))
 
-        # 7. Web search matching
+        # 7. Vision / projection mode matching
+        if any(k in lowered for k in ("关闭看屏", "关看屏", "关闭投影", "关投影", "停止看屏")):
+            calls.append(("set_vision_mode", {"enabled": False}))
+        elif any(k in lowered for k in ("透明看屏", "纯透明看屏", "透明模式看屏", "obs透明看屏")):
+            calls.append(("set_vision_mode", {"enabled": True, "display_mode": "transparent"}))
+        elif any(k in lowered for k in ("投影大屏", "开启投影", "打开投影", "开启看屏", "打开看屏")):
+            calls.append(("set_vision_mode", {"enabled": True, "display_mode": "projection"}))
+
+        # 8. Web search matching
         if any(k in lowered for k in ("搜索", "查一下", "联网", "热搜", "最新新闻")):
             query = _SEARCH_CLEAN_RE.sub("", text).strip() or text
             calls.append(("web_search", {"query": query[:80]}))

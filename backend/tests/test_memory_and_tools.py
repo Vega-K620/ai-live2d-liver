@@ -685,7 +685,7 @@ def test_director_tool_schemas_and_all_9_tools() -> None:
                 on_inject_note=lambda note: notes_received.append(note),
             )
 
-            # Verify schemas contain exact 9 tools and defensive copy works
+            # Verify schemas contain exact 10 tools and defensive copy works
             schemas = executor.get_tool_schemas()
             tool_names = [item["function"]["name"] for item in schemas]
             assert tool_names == [
@@ -697,9 +697,10 @@ def test_director_tool_schemas_and_all_9_tools() -> None:
                 "set_bgm",
                 "play_sfx",
                 "web_search",
+                "set_vision_mode",
                 "inject_director_note",
             ]
-            assert len(DIRECTOR_TOOL_SCHEMAS) == 9
+            assert len(DIRECTOR_TOOL_SCHEMAS) == 10
             schemas[0]["function"]["name"] = "mutated"
             assert DIRECTOR_TOOL_SCHEMAS[0]["function"]["name"] == "set_scene"
 
@@ -819,6 +820,36 @@ def test_director_tool_schemas_and_all_9_tools() -> None:
             assert len(async_notes) == 1
             assert async_notes[0].priority == 3
 
+            # 10) set_vision_mode (with callback + fallback)
+            vision_calls: list[dict[str, Any]] = []
+
+            async def _vision_cb(payload: dict[str, Any]) -> dict[str, Any]:
+                vision_calls.append(dict(payload))
+                updated = state.set_vision(
+                    enabled=payload.get("enabled"),
+                    mode=payload.get("mode"),
+                )
+                return {"ok": True, "status": updated}
+
+            executor.set_vision_mode_callback(_vision_cb)
+            r10 = await executor.execute(
+                "set_vision_mode",
+                {"enabled": True, "display_mode": "projection"},
+            )
+            assert r10.ok is True
+            assert len(vision_calls) == 1
+            assert vision_calls[0] == {"enabled": True, "mode": "projection"}
+            assert state.vision["enabled"] is True
+            assert state.vision["visible"] is True
+
+            r10_trans = await executor.execute(
+                "set_vision_mode",
+                {"enabled": True, "display_mode": "transparent"},
+            )
+            assert r10_trans.ok is True
+            assert state.vision["mode"] == "transparent"
+            assert state.vision["visible"] is False
+
             # Verify director control.log entries were broadcast
             director_logs = [
                 m
@@ -858,6 +889,8 @@ def test_director_tool_executor_invalid_args_and_unknown_tools() -> None:
             ("play_sfx", {"sfx_name": ""}),
             ("web_search", {"query": ""}),
             ("web_search", {"query": "AI chip"}),  # search_tool is None
+            ("set_vision_mode", {}),
+            ("set_vision_mode", {"enabled": True, "display_mode": "hologram"}),
             ("inject_director_note", {"instruction": "   "}),
             ("inject_director_note", {"instruction": "ok", "ttl_sec": -5}),
             ("set_scene", "{broken json"),

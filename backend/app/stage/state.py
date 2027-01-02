@@ -78,6 +78,16 @@ VALID_GIFT_TIERS: tuple[str, ...] = (
     "guard",
 )
 
+VALID_VISION_MODES: tuple[str, ...] = (
+    "projection",
+    "transparent",
+)
+
+VALID_VISION_TARGET_MODES: tuple[str, ...] = (
+    "window",
+    "monitor",
+)
+
 BUILTIN_BGM_TRACKS: tuple[str, ...] = (
     "builtin:lofi_lab",
     "builtin:starlight_pad",
@@ -178,6 +188,30 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
+def default_vision_state() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "visible": False,
+        "mode": "projection",
+        "target_mode": "window",
+        "target_window_keyword": "",
+        "target_monitor_index": 1,
+        "target_label": "",
+        "poll_interval_sec": 2.0,
+        "diff_threshold": 0.08,
+        "min_llm_interval_sec": 15.0,
+        "preview_fps": 2.0,
+        "last_diff": 0.0,
+        "last_observation": "",
+        "last_observation_at": None,
+        "last_frame_at": None,
+        "last_error": None,
+        "frame_width": 0,
+        "frame_height": 0,
+        "mock_mode": False,
+    }
+
+
 def _normalize_hex_color(raw: str) -> str:
     value = str(raw).strip()
     if not _HEX_COLOR_RE.match(value):
@@ -240,7 +274,7 @@ class StageState:
     )
     last_sfx: dict[str, Any] | None = None
     last_gift_fx: dict[str, Any] | None = None
-    vision: dict[str, Any] = field(default_factory=lambda: {"visible": False, "mode": "projection"})
+    vision: dict[str, Any] = field(default_factory=default_vision_state)
     updated_at_ms: int = field(default_factory=now_ms)
 
     def set_expression(self, expression: str) -> dict[str, Any]:
@@ -559,6 +593,113 @@ class StageState:
         self.last_gift_fx = payload
         self.updated_at_ms = payload["triggered_at_ms"]
         return dict(payload)
+
+    def set_vision(
+        self,
+        *,
+        enabled: bool | None = None,
+        visible: bool | None = None,
+        mode: str | None = None,
+        target_mode: str | None = None,
+        target_window_keyword: str | None = None,
+        target_monitor_index: int | None = None,
+        target_label: str | None = None,
+        poll_interval_sec: float | None = None,
+        diff_threshold: float | None = None,
+        min_llm_interval_sec: float | None = None,
+        preview_fps: float | None = None,
+        last_diff: float | None = None,
+        last_observation: str | None = None,
+        last_observation_at: Any = _UNSET,
+        last_frame_at: Any = _UNSET,
+        last_error: Any = _UNSET,
+        frame_width: int | None = None,
+        frame_height: int | None = None,
+        mock_mode: bool | None = None,
+    ) -> dict[str, Any]:
+        next_vision = default_vision_state()
+        next_vision.update(self.vision)
+
+        if enabled is not None:
+            next_vision["enabled"] = bool(enabled)
+
+        if mode is not None:
+            norm_mode = str(mode).strip().lower()
+            if norm_mode not in VALID_VISION_MODES:
+                raise ValueError(
+                    f"Invalid vision mode '{mode}'. Expected one of {VALID_VISION_MODES}."
+                )
+            next_vision["mode"] = norm_mode
+
+        if target_mode is not None:
+            norm_target = str(target_mode).strip().lower()
+            if norm_target not in VALID_VISION_TARGET_MODES:
+                raise ValueError(
+                    f"Invalid vision target_mode '{target_mode}'. Expected one of {VALID_VISION_TARGET_MODES}."
+                )
+            next_vision["target_mode"] = norm_target
+
+        if target_window_keyword is not None:
+            next_vision["target_window_keyword"] = str(target_window_keyword).strip()[:200]
+
+        if target_monitor_index is not None:
+            next_vision["target_monitor_index"] = max(1, min(16, int(target_monitor_index)))
+
+        if target_label is not None:
+            next_vision["target_label"] = str(target_label).strip()[:200]
+
+        if poll_interval_sec is not None:
+            next_vision["poll_interval_sec"] = round(max(0.2, min(60.0, float(poll_interval_sec))), 3)
+
+        if diff_threshold is not None:
+            next_vision["diff_threshold"] = round(max(0.001, min(1.0, float(diff_threshold))), 4)
+
+        if min_llm_interval_sec is not None:
+            next_vision["min_llm_interval_sec"] = round(
+                max(1.0, min(300.0, float(min_llm_interval_sec))), 2
+            )
+
+        if preview_fps is not None:
+            next_vision["preview_fps"] = round(max(0.2, min(15.0, float(preview_fps))), 2)
+
+        if last_diff is not None:
+            next_vision["last_diff"] = round(max(0.0, min(1.0, float(last_diff))), 4)
+
+        if last_observation is not None:
+            next_vision["last_observation"] = str(last_observation).strip()[:1000]
+
+        if last_observation_at is not _UNSET:
+            next_vision["last_observation_at"] = (
+                int(last_observation_at) if last_observation_at is not None else None
+            )
+
+        if last_frame_at is not _UNSET:
+            next_vision["last_frame_at"] = int(last_frame_at) if last_frame_at is not None else None
+
+        if last_error is not _UNSET:
+            next_vision["last_error"] = (
+                str(last_error).strip()[:300] if last_error is not None and str(last_error).strip() else None
+            )
+
+        if frame_width is not None:
+            next_vision["frame_width"] = max(0, int(frame_width))
+
+        if frame_height is not None:
+            next_vision["frame_height"] = max(0, int(frame_height))
+
+        if mock_mode is not None:
+            next_vision["mock_mode"] = bool(mock_mode)
+
+        if next_vision["mode"] == "transparent":
+            next_vision["visible"] = False
+        elif visible is not None:
+            next_vision["visible"] = bool(visible)
+        elif enabled is not None or mode is not None:
+            next_vision["visible"] = bool(next_vision["enabled"]) and next_vision["mode"] == "projection"
+
+        self.vision = next_vision
+        self.updated_at_ms = now_ms()
+        return dict(self.vision)
 
     def set_speaking(self, speaking: bool, utterance_id: str | None = None) -> None:
         self.speaking = bool(speaking)
