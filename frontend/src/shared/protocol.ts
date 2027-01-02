@@ -85,7 +85,7 @@ export type SandboxEventType =
   | 'follow'
   | 'enter';
 
-export type ControlTabId = 'core' | 'danmaku' | 'stage' | 'memory';
+export type ControlTabId = 'core' | 'danmaku' | 'stage' | 'memory' | 'settings';
 
 export type MemoryAuditFilter = 'all' | 'blocked' | 'allowed';
 
@@ -847,6 +847,7 @@ export const CONTROL_TAB_LIST: Array<{
   { id: 'danmaku', label: '沙盒与弹幕', shortLabel: '弹幕' },
   { id: 'stage', label: '舞台与语音', shortLabel: '舞台' },
   { id: 'memory', label: '记忆与日志', shortLabel: '记忆' },
+  { id: 'settings', label: '热配置与体检', shortLabel: '配置' },
 ];
 
 export const DEFAULT_VISION_STATUS: VisionStatus = {
@@ -894,3 +895,222 @@ export const VISION_TARGET_MODE_META: Record<
   window: { label: '指定窗口', hint: '按标题关键词匹配捕获可见窗口' },
   monitor: { label: '整个显示器', hint: '按编号全屏捕获本机显示器' },
 };
+
+// ---------------------------------------------------------------------------
+// Phase 6: Hot-Reload Config, Persona, Blocklist & System Diagnostics Contracts
+// ---------------------------------------------------------------------------
+
+export interface EditableLlmProviderConfig {
+  type: 'openai_compatible' | 'gemini' | string;
+  base_url: string;
+  api_key_configured: boolean;
+  api_key_masked: string;
+  /** Write-only when saving; empty or masked placeholder keeps existing secret. */
+  api_key?: string;
+}
+
+export interface EditableLlmSlotConfig {
+  provider: string;
+  model: string;
+  temperature: number;
+  max_tokens: number;
+}
+
+export interface EditableAutonomyConfig {
+  auto_start: boolean;
+  director_interval_sec: number;
+  dead_air_sec: number;
+  max_danmaku_batch: number;
+  stale_danmaku_sec: number;
+}
+
+export interface EditableTtsConfig {
+  primary: 'gpt_sovits' | 'edge_tts' | string;
+  fallback: 'edge_tts' | 'gpt_sovits' | 'none' | string;
+  timeout_sec: number;
+  gpt_sovits_api_url: string;
+  edge_tts_voice: string;
+  edge_tts_rate: string;
+  edge_tts_pitch: string;
+}
+
+export interface EditableDanmakuConfig {
+  mode: DanmakuMode;
+  bilibili_connection: 'web' | 'openlive';
+  room_id: number;
+  sessdata_configured: boolean;
+  sessdata_masked: string;
+  sessdata?: string;
+  openlive_app_id: number;
+  openlive_access_key_id_configured: boolean;
+  openlive_access_key_id_masked: string;
+  openlive_access_key_id?: string;
+  openlive_access_key_secret_configured: boolean;
+  openlive_access_key_secret_masked: string;
+  openlive_access_key_secret?: string;
+  openlive_id_code_configured: boolean;
+  openlive_id_code_masked: string;
+  openlive_id_code?: string;
+  enter_welcome_cooldown_sec: number;
+}
+
+export interface EditableVisionConfig {
+  enabled: boolean;
+  target_mode: VisionTargetMode;
+  target_window_keyword: string;
+  target_monitor_index: number;
+  poll_interval_sec: number;
+  diff_threshold: number;
+  min_llm_interval_sec: number;
+  stage_display_mode: VisionDisplayMode;
+  preview_fps: number;
+}
+
+export interface EditableSearchConfig {
+  enabled: boolean;
+  provider: 'duckduckgo' | 'tavily' | 'serper' | 'searxng' | string;
+  base_url: string;
+  max_results: number;
+  api_key_configured: boolean;
+  api_key_masked: string;
+  api_key?: string;
+}
+
+export interface EditableSafetyBudgetConfig {
+  max_performer_calls_per_hour: number;
+  max_director_calls_per_hour: number;
+  max_vision_calls_per_hour: number;
+  max_safety_calls_per_hour: number;
+}
+
+export interface EditableSafetyConfig {
+  enabled: boolean;
+  input_anti_injection: boolean;
+  llm_double_check: boolean;
+  blocklist_file: string;
+  fallback_lines: string[];
+  budget: EditableSafetyBudgetConfig;
+}
+
+export interface EditableMemoryConfig {
+  sqlite_path: string;
+  short_term_turns: number;
+  summarize_every_turns: number;
+}
+
+export interface ConfigEditablePayload {
+  config_source: string;
+  using_example_fallback: boolean;
+  persona_source: string;
+  live2d: {
+    lip_sync_mode: LipSyncMode;
+    default_transparent: boolean;
+  };
+  llm: {
+    providers: Record<string, EditableLlmProviderConfig>;
+    slots: Record<LlmSlotName, EditableLlmSlotConfig>;
+  };
+  autonomy: EditableAutonomyConfig;
+  tts: EditableTtsConfig;
+  danmaku: EditableDanmakuConfig;
+  vision: EditableVisionConfig;
+  search: EditableSearchConfig;
+  safety: EditableSafetyConfig;
+  memory: EditableMemoryConfig;
+}
+
+export interface ConfigUpdateResponse {
+  ok: boolean;
+  message: string;
+  saved_path: string;
+  backup_path?: string | null;
+  reloaded_subsystems: string[];
+  warnings?: string[];
+  config: ConfigEditablePayload;
+}
+
+export interface PersonaEditablePayload {
+  persona_source: string;
+  id: string;
+  name: string;
+  english_name: string;
+  role_title: string;
+  identity: string;
+  speaking_style: string[];
+  available_expressions: Record<string, string>;
+  default_topics: string[];
+  whiteboard_guidelines: string;
+  opening_greeting: string;
+  closing_farewell: string;
+}
+
+export interface PersonaUpdateResponse {
+  ok: boolean;
+  message: string;
+  saved_path: string;
+  backup_path?: string | null;
+  persona: PersonaEditablePayload;
+}
+
+export interface BlocklistPayload {
+  file_path: string;
+  source_path: string;
+  using_example_fallback: boolean;
+  content: string;
+  rule_count: number;
+  literal_count: number;
+  regex_count: number;
+}
+
+export interface BlocklistUpdateResponse {
+  ok: boolean;
+  message: string;
+  saved_path: string;
+  backup_path?: string | null;
+  blocklist: BlocklistPayload;
+}
+
+export type DiagnosticCheckStatus = 'ok' | 'warn' | 'error';
+
+export interface DiagnosticCheckItem {
+  id: string;
+  name: string;
+  status: DiagnosticCheckStatus;
+  summary: string;
+  details?: Record<string, unknown>;
+}
+
+export interface SystemHealthReport {
+  status: DiagnosticCheckStatus;
+  version: string;
+  generated_at_ms: number;
+  uptime_sec: number;
+  checks: DiagnosticCheckItem[];
+  summary: {
+    ok_count: number;
+    warn_count: number;
+    error_count: number;
+  };
+  metrics: {
+    stage_clients: number;
+    control_clients: number;
+    tts_cache_count: number;
+    tts_cache_max_items: number;
+    tts_queue_size: number;
+    tts_in_flight_count: number;
+    debug_audio_count: number;
+    event_queue_size: number;
+    memory_viewer_count: number;
+    memory_db_size_bytes: number;
+    safety_blocked_count: number;
+    blocklist_rule_count: number;
+    danmaku_status: DanmakuConnectionState;
+    danmaku_reconnect_attempts: number;
+    vision_enabled: boolean;
+    vision_mode: VisionDisplayMode;
+  };
+  recent_errors: Array<{
+    subsystem: string;
+    message: string;
+  }>;
+}

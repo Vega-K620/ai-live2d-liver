@@ -13,6 +13,7 @@ from app.api.routes import router as api_router
 from app.api.ws_hub import ConnectionHub
 from app.brain import BrainOrchestrator
 from app.config import PROJECT_ROOT, load_settings
+from app.config_manager import ConfigHotReloadManager
 from app.danmaku import DanmakuManager
 from app.memory import MemoryStore
 from app.stage.debug_audio import DebugAudioStore
@@ -77,6 +78,19 @@ def create_app(
     if brain.tool_executor is not None and hasattr(brain.tool_executor, "set_vision_mode_callback"):
         brain.tool_executor.set_vision_mode_callback(vision_manager.configure)
 
+    config_manager = ConfigHotReloadManager(
+        settings=settings,
+        project_root=project_root,
+        config_path=config_path,
+        hub=hub,
+        tts_manager=tts_manager,
+        brain=brain,
+        danmaku_manager=danmaku_manager,
+        vision_manager=vision_manager,
+        audio_store=audio_store,
+        app_version="1.0.0",
+    )
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await brain.initialize()
@@ -95,10 +109,11 @@ def create_app(
 
     app = FastAPI(
         title="AI Live2D Liver Backend",
-        version="0.5.0",
+        version="1.0.0",
         description=(
-            "Phase 5 backend: Windows screen/window capture, frame-diff throttled multimodal vision "
-            "perception, built-in stage projection & transparent dual mode, full /control console, "
+            "v1.0.0 full-release backend: live hot-reload config/persona/blocklist management, "
+            "system diagnostics & unattended resilience, Windows capture & throttled multimodal vision, "
+            "built-in stage projection & transparent dual mode, full /control console, "
             "Bilibili Web & OpenLive adapters, dual-loop autonomous brain, safety guard, and SQLite memory."
         ),
         lifespan=lifespan,
@@ -122,6 +137,7 @@ def create_app(
     app.state.brain = brain
     app.state.danmaku_manager = danmaku_manager
     app.state.vision_manager = vision_manager
+    app.state.config_manager = config_manager
 
     # Mount read-only workspace assets without relocating original files
     static_mounts = [

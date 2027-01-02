@@ -45,8 +45,8 @@ class TtsPipelineManager:
         self.config = config
         self.project_root = Path(project_root).resolve()
         self.hub = hub
-        self.synthesizer = synthesizer or TtsSynthesizer(config, self.project_root)
-        self.audio_cache = audio_cache or TtsAudioCache()
+        self.synthesizer = synthesizer if synthesizer is not None else TtsSynthesizer(config, self.project_root)
+        self.audio_cache = audio_cache if audio_cache is not None else TtsAudioCache()
         self.max_concurrency = max(1, int(max_concurrency))
         self.max_in_flight_stage = max(1, int(max_in_flight_stage))
         self.receipt_timeout_sec = max(0.01, float(receipt_timeout_sec))

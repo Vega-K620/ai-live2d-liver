@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   AI Live2D Liver — One-click Windows dev launcher (Backend FastAPI + Frontend Vite)
 #>
@@ -39,9 +39,9 @@ try {
     $LanIp = $null
 }
 
-Write-Host "====================================================" -ForegroundColor Cyan
-Write-Host "  AI Live2D Liver — Phase 1 Stage MVP Dev Server" -ForegroundColor Cyan
-Write-Host "====================================================" -ForegroundColor Cyan
+Write-Host "==============================================================" -ForegroundColor Cyan
+Write-Host "  AI Live2D Liver v1.0.0 — Full Autonomous Live2D Streamer" -ForegroundColor Cyan
+Write-Host "==============================================================" -ForegroundColor Cyan
 Write-Host "  OBS Stage (Normal):      http://localhost:$FrontendPort/stage" -ForegroundColor Green
 Write-Host "  OBS Stage (Transparent): http://localhost:$FrontendPort/stage?transparent=1" -ForegroundColor Green
 Write-Host "  OBS Stage (Debug HUD):   http://localhost:$FrontendPort/stage?debug=1" -ForegroundColor DarkGreen
@@ -50,7 +50,10 @@ if ($LanIp) {
     Write-Host "  Control Panel (Phone):   http://${LanIp}:$FrontendPort/control" -ForegroundColor Magenta
 }
 Write-Host "  Backend API Health:      http://localhost:$BackendPort/api/health" -ForegroundColor DarkCyan
-Write-Host "----------------------------------------------------" -ForegroundColor DarkGray
+Write-Host "  System Diagnostics:      http://localhost:$BackendPort/api/system/diagnostics" -ForegroundColor DarkCyan
+Write-Host "  OBS Streaming Guide:     docs/OBS_GUIDE.md" -ForegroundColor DarkYellow
+Write-Host "--------------------------------------------------------------" -ForegroundColor DarkGray
+Write-Host "  Tip: Run pre-flight check via GET /api/system/diagnostics or /control" -ForegroundColor Gray
 Write-Host "  Press Ctrl+C to stop both backend and frontend." -ForegroundColor Gray
 Write-Host ""
 

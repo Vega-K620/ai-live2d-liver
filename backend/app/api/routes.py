@@ -6,12 +6,13 @@ from typing import Any
 
 from fastapi import APIRouter, Body, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from app.api.ws_hub import ConnectionHub
 from app.brain import BrainOrchestrator
 from app.brain.events import StreamEvent, VALID_POWER_ACTIONS
 from app.config import LoadedSettings
+from app.config_manager import ConfigHotReloadManager
 from app.danmaku import DanmakuManager
 from app.stage.assets import inspect_live2d_model, scan_assets
 from app.stage.debug_audio import ALLOWED_AUDIO_EXTS, DebugAudioStore, build_vowel_demo_wav
@@ -106,6 +107,10 @@ class VisionSnapshotBody(BaseModel):
     prompt_hint: str = ""
 
 
+class BlocklistUpdateBody(BaseModel):
+    content: str = ""
+
+
 def _get_runtime(
     request: Request,
 ) -> tuple[LoadedSettings, Path, ConnectionHub, DebugAudioStore, TtsPipelineManager]:
@@ -125,6 +130,10 @@ def _get_vision(request: Request) -> VisionManager:
     return request.app.state.vision_manager
 
 
+def _get_config_manager(request: Request) -> ConfigHotReloadManager:
+    return request.app.state.config_manager
+
+
 @router.get("/api/health")
 async def get_health(request: Request) -> dict[str, Any]:
     settings, _, hub, _, tts_manager = _get_runtime(request)
@@ -136,8 +145,8 @@ async def get_health(request: Request) -> dict[str, Any]:
     return {
         "status": "ok",
         "service": "ai-live2d-liver",
-        "version": "0.5.0",
-        "phase": "Phase 5 — Vision Perception & Dual-Mode Projection Screen",
+        "version": "1.0.0",
+        "phase": "Phase 6 / v1.0.0 — Hot-Reload Config, Resilience & Full Autonomous Streamer",
         "config_source": settings.config_source,
         "using_example_fallback": settings.using_example_fallback,
         "persona_id": settings.persona.id,
@@ -171,6 +180,66 @@ async def get_config_summary(request: Request) -> dict[str, Any]:
         "live2d": settings.config.live2d.model_dump(),
         "persona": settings.persona.model_dump(),
     }
+
+
+@router.get("/api/config/editable")
+async def get_config_editable(request: Request) -> dict[str, Any]:
+    config_manager = _get_config_manager(request)
+    return config_manager.get_editable_config()
+
+
+@router.put("/api/config/editable")
+async def put_config_editable(
+    request: Request,
+    payload: dict[str, Any] = Body(...),
+) -> dict[str, Any]:
+    config_manager = _get_config_manager(request)
+    try:
+        return await config_manager.update_config(payload)
+    except (ValueError, ValidationError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/api/config/persona")
+async def get_config_persona(request: Request) -> dict[str, Any]:
+    config_manager = _get_config_manager(request)
+    return config_manager.get_editable_persona()
+
+
+@router.put("/api/config/persona")
+async def put_config_persona(
+    request: Request,
+    payload: dict[str, Any] = Body(...),
+) -> dict[str, Any]:
+    config_manager = _get_config_manager(request)
+    try:
+        return await config_manager.update_persona(payload)
+    except (ValueError, ValidationError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/api/config/blocklist")
+async def get_config_blocklist(request: Request) -> dict[str, Any]:
+    config_manager = _get_config_manager(request)
+    return config_manager.get_blocklist()
+
+
+@router.put("/api/config/blocklist")
+async def put_config_blocklist(
+    request: Request,
+    body: BlocklistUpdateBody,
+) -> dict[str, Any]:
+    config_manager = _get_config_manager(request)
+    try:
+        return await config_manager.update_blocklist(body.content)
+    except (ValueError, ValidationError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/api/system/diagnostics")
+async def get_system_diagnostics(request: Request) -> dict[str, Any]:
+    config_manager = _get_config_manager(request)
+    return await config_manager.run_diagnostics()
 
 
 @router.get("/api/model")

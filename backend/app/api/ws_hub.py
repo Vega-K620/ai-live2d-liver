@@ -365,7 +365,7 @@ class ConnectionHub:
             "brain_last_error": brain_info["brain_last_error"],
             "danmaku": danmaku_info,
             "vision": vision_info,
-            "phase": "phase5_vision_projection",
+            "phase": "phase6_v1_release",
         }
 
     async def _safe_send(self, websocket: WebSocket, message: dict[str, Any]) -> bool:

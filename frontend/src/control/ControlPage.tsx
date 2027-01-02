@@ -11,6 +11,7 @@ import {
   Mic,
   Play,
   Radio,
+  Settings,
   Sliders,
   Smile,
   Sparkles,
@@ -60,6 +61,7 @@ import { BrainControlCard } from './BrainControlCard';
 import { DanmakuControlCard } from './DanmakuControlCard';
 import { MemoryAuditCard } from './MemoryAuditCard';
 import { SandboxStudioCard } from './SandboxStudioCard';
+import { SettingsEditorCard } from './SettingsEditorCard';
 import { StageAtmosphereCard } from './StageAtmosphereCard';
 import { TtsControlCard, formatTtsEngineLabel } from './TtsControlCard';
 import { VisionControlCard } from './VisionControlCard';
@@ -130,6 +132,8 @@ function renderTabIcon(id: ControlTabId): React.ReactElement {
       return <Sliders size={14} className="ctrl-icon-shrink" />;
     case 'memory':
       return <Database size={14} className="ctrl-icon-shrink" />;
+    case 'settings':
+      return <Settings size={14} className="ctrl-icon-shrink" />;
     default:
       return <Tv size={14} className="ctrl-icon-shrink" />;
   }
@@ -170,6 +174,17 @@ export function ControlPage(): React.ReactElement {
 
   const handleEventsEmitted = useCallback(() => {
     setMemoryRefreshToken((prev) => prev + 1);
+  }, []);
+
+  const refreshConfigSummary = useCallback(async () => {
+    try {
+      const cfgRes = await fetch('/api/config/summary');
+      if (cfgRes.ok) {
+        setConfigSummary((await cfgRes.json()) as ConfigSummary);
+      }
+    } catch {
+      // Ignore transient refresh failure
+    }
   }, []);
 
   const loadAssets = useCallback(
@@ -845,7 +860,7 @@ export function ControlPage(): React.ReactElement {
               <h1 className="ctrl-title">
                 {configSummary?.persona.name ?? '小星'} · Live2D 舞台指挥台
               </h1>
-              <span className="ctrl-badge">Phase 5 · Vision &amp; Projection</span>
+              <span className="ctrl-badge">v1.0 · Full Autonomous Console</span>
             </div>
             <p className="ctrl-subtitle">
               {configSummary?.persona.role_title ?? '全自主极客科普 AI 虚拟主播'} · 支持手机局域网实时遥控
@@ -956,6 +971,7 @@ export function ControlPage(): React.ReactElement {
                   role="tab"
                   aria-selected={isSelected}
                   aria-controls="ctrl-panel-content"
+                  data-testid={`ctrl-tab-${tab.id}`}
                   className={`ctrl-tab-btn ${isSelected ? 'active' : ''}`}
                   onClick={() => handleSelectTab(tab.id)}
                 >
@@ -1061,6 +1077,13 @@ export function ControlPage(): React.ReactElement {
                 {obsTransparentCard}
                 {telemetryLogsCard}
               </div>
+
+              <div className="ctrl-col-full">
+                <SettingsEditorCard
+                  onNotice={pushNotice}
+                  onConfigUpdated={() => void refreshConfigSummary()}
+                />
+              </div>
             </div>
           ) : activeTab === 'core' ? (
             <div className="ctrl-grid">
@@ -1163,7 +1186,7 @@ export function ControlPage(): React.ReactElement {
                 {obsTransparentCard}
               </div>
             </div>
-          ) : (
+          ) : activeTab === 'memory' ? (
             <div className="ctrl-grid">
               <div className="ctrl-col-main">
                 <MemoryAuditCard
@@ -1173,6 +1196,15 @@ export function ControlPage(): React.ReactElement {
                 />
               </div>
               <div className="ctrl-col-side">{telemetryLogsCard}</div>
+            </div>
+          ) : (
+            <div className="ctrl-grid">
+              <div className="ctrl-col-full">
+                <SettingsEditorCard
+                  onNotice={pushNotice}
+                  onConfigUpdated={() => void refreshConfigSummary()}
+                />
+              </div>
             </div>
           )}
         </main>

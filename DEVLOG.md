@@ -285,6 +285,49 @@
 
 ---
 
+## Phase 6 — 在线热配置与人设/风控词表编辑 + 长跑压测自愈 + 前端分包优化 + OBS 开播指南与 v1.0.0 交付收口（2027-01-02）
+
+### 完成项
+1. **共享热配置安全契约与脱敏持久化底座（`backend/app/config.py` & `frontend/src/shared/protocol.ts`）**
+   - 在 `backend/app/config.py` 新增严格密钥脱敏导出（`mask_secret_value`、`is_masked_or_empty_secret`、`export_editable_config`，API Key / `SESSDATA` / OpenLive Secret / Search API Key 仅输出 `*_configured` + `••••xxxx` 末尾掩码，绝不向前端透传明文）、密钥保留安全合并（`merge_editable_config_update`，提交空值或掩码占位时保留原密钥不覆盖）、带 YAML 往返校验与 `.bak` 备份的原子写入（`atomic_write_text`、`save_app_config_yaml`）、人设 YAML 校验读写（`export_editable_persona`、`validate_and_merge_persona`、`save_persona_yaml`），以及违禁词表正则编译预检与防目录穿越路径校验（`ensure_within_project_root`、`validate_blocklist_text`、`read_blocklist_payload`、`save_blocklist_text`）。
+   - 在 `frontend/src/shared/protocol.ts` 同步冻结 `ConfigEditablePayload`、`ConfigUpdateResponse`、`PersonaEditablePayload`、`PersonaUpdateResponse`、`BlocklistPayload`、`BlocklistUpdateResponse`、`SystemHealthReport` 与指挥台第 5 分区 `'settings'`（`热配置与体检`）类型契约。
+2. **后端在线热重载引擎、健康体检聚合器与长时间压测自愈套件（`backend/app/config_manager.py` & `backend/tests/test_config_and_resilience.py`）**
+   - 实现 `ConfigHotReloadManager`（全写路径由 `asyncio.Lock` 串行保护，严格禁止覆写 `config/config.example.yaml` 与 `config/safety/blocklist.example.txt`）：
+     - `update_config` 保存 `config/config.yaml` 后立即热刷新 9 个内存子系统（`stage_state`、`MultiSlotLlmClient` 四槽位、`HourlyBudgetLimiter` 保留滚动用量的限额更新、`SafetyGuard` 开关/兜底话术/词表重载、`BrainOrchestrator` 节拍与队列参数、`TtsSynthesizer`、`WebSearchTool`、`DanmakuManager`、`VisionManager`）。
+     - `update_persona` 原子写入活跃人设卡并热更新 `settings.persona`、`brain.persona`、`performer.persona`、`director.persona`。
+     - `update_blocklist` 预检正则合法性并原子写入 `config/safety/blocklist.txt`，随后 0ms 重载 `SafetyGuard.blocklist`。
+     - `run_diagnostics` 聚合 7 项核心体检（资源与模型、配置与槽位、SQLite `PRAGMA integrity_check`、TTS 与缓存容量、WebSocket Hub 连接与队列、合规词表与预算、弹幕重连与视觉状态）、16 项运行指标及脱敏错误汇总。
+   - 在 `backend/app/main.py`、`backend/app/api/routes.py`、`backend/app/api/ws_hub.py` 接线 `ConfigHotReloadManager` 生命周期与 `GET/PUT /api/config/editable`、`GET/PUT /api/config/persona`、`GET/PUT /api/config/blocklist`、`GET /api/system/diagnostics`，系统版本升级至 **`1.0.0`**（并顺手修复 `TtsPipelineManager.__init__` 注入空 `TtsAudioCache` 时因 `__len__` 判假导致的回退小瑕疵）。
+   - 新增 `backend/tests/test_config_and_resilience.py`，覆盖密钥脱敏保留、9 子系统热更新、人设与 0ms 违禁词热生效、路径穿越与非法正则防护、SQLite 体检，以及包含高频弹幕/礼物连击/SC/红队注入风暴、视觉突变与预算耗尽降级、TTS 503 故障→Edge-TTS 兜底→主引擎恢复与缓存严格封顶（零泄漏）、WS 断连自动清理与重连快照恢复在内的长时间无人值守压测自愈单测。
+3. **前端 `/control` 在线热配置/体检面板与 Vite 分包优化**
+   - 新增 `frontend/src/control/SettingsEditorCard.tsx`（含「模型与参数」「人设卡」「违禁词表」「系统自检」4 个分段子视图，密码框写后自动清空并显示 `已配置 · ••••xxxx` 徽章，支持非法正则即时错误反馈与人设保存后实时刷新顶部标题），并挂载至 `ControlPage.tsx` 第 5 分区（`热配置与体检`）及桌面「全部展开」视图，头部徽章升级为 `v1.0 · Full Autonomous Console`。
+   - 更新 `ControlPage.css` 适配 5 分区移动端标签栏与配置表单响应式网格，确保 `390×844` 移动端全视图零横向溢出。
+   - 在 `frontend/vite.config.ts` 配置 `build.rollupOptions.output.manualChunks`，将 `pixi.js` / `@pixi/*`（`vendor-pixi-core` `361 kB`、`vendor-pixi-extras` `132 kB`）、`pixi-live2d-display-lipsyncpatch`（`vendor-live2d` `156 kB`）、React 路由栈（`vendor-react` `165 kB`）与图标库（`vendor-icons` `33 kB`）拆分独立缓存，`StagePage` 业务包从 **`575 kB` 降至 `81 kB`**，彻底消除 Vite `>500 kB` 大包体积告警。
+4. **B站实播完整 OBS 开播指南与启动脚本收口**
+   - 新增 [`docs/OBS_GUIDE.md`](./docs/OBS_GUIDE.md)：涵盖开播前 3 分钟自检清单、OBS Browser Source 双模式（全能投影大屏 `/stage` vs 纯透明叠游戏源 `/stage?transparent=1`）分辨率/FPS/CSS/图层顺序配置、OBS 独立音频控制与杜绝桌面回声/双声道混音方案、手机局域网 `/control` 遥控与 Windows 防火墙放行命令、GPT-SoVITS 9 情绪 `assets/voices/*.wav` 参考音频准备清单、B站 Web/OpenLive 双协议接入与 8 大类排障速查表（含 `.bak` 配置回滚指引）。
+   - 微调 `scripts/dev.ps1` 升级 v1.0.0 启动横幅并补充系统自检与 `docs/OBS_GUIDE.md` 提示，保持 100% 现有参数与启停逻辑兼容。
+
+### 新增与修改的关键文件
+- 后端：`backend/app/config.py`、`backend/app/config_manager.py`、`backend/app/main.py`、`backend/app/api/{routes,ws_hub}.py`、`backend/app/tts/manager.py`、`backend/tests/{test_config_and_resilience,test_api_and_ws}.py`。
+- 前端：`frontend/src/shared/protocol.ts`、`frontend/src/control/{SettingsEditorCard.tsx,ControlPage.tsx,ControlPage.css}`、`frontend/vite.config.ts`。
+- 文档与脚本：`docs/OBS_GUIDE.md`、`scripts/dev.ps1`、`README.md`、`DEVLOG.md`。
+
+### 验证结果
+- [x] **后端全量单测**：`backend\.venv\Scripts\pytest.exe backend\tests -v` — **109 passed**（0 failures，含 6 项新增热配置/体检/长跑压测自愈单测与 Phase 6 全链路 REST 集成测试）。
+- [x] **前端类型检查、单测与生产分包构建**：`pnpm --dir frontend typecheck`（`tsc --noEmit` 0 错误）、`pnpm --dir frontend test`（Vitest **10 passed**）、`pnpm --dir frontend build`（`vite build` 2.00s，**0 条 `>500 kB` chunk 告警、0 条循环依赖告警**，`StagePage` `81.06 kB`，最大 vendor chunk `vendor-pixi-core` `361.38 kB`）。
+- [x] **启动脚本校验**：PowerShell AST 语法解析 `scripts/dev.ps1` 零语法错误。
+- [x] **真实浏览器双页端到端联调与移动端零溢出最终验收**（`http://127.0.0.1:8000`，`/stage?debug=1` `1280×720` + `/control` `1280×800` 及 `390×844`，全程 **0 控制台/页面报错**、除刻意触发的非法正则 `400` 外 **0 异常 HTTP 4xx/5xx**）：
+  - `/stage?debug=1` 成功加载拆分后的 `vendor-pixi-core`/`vendor-pixi-extras`/`vendor-live2d`/`StagePage` chunk 并清晰渲染 `model_gemini`（Cubism Core `0x6000001`）。
+  - `/control` 热配置保存实测：录入测试 API Key、修改槽位模型与小时预算后成功写入并热重载 8 个子系统，密码框自动清空且仅回显 `已配置 · ••••9988`（页面 DOM 零明文泄露）；留空二次保存后掩码密钥完整保留。验收中同步捕获并修复了 `SettingsEditorCard` 数字输入框 `step={16}` 与默认 `safety.max_tokens=120` 触发原生 HTML5 校验拦截的细节（调整 `max_tokens`/`budget` 为 `step={1}`、`temperature` 为 `step="any"` 并重新构建验证）。
+  - 人设热更新保存后 `/control` 顶部标题实时同步刷新；违禁词表提交非法正则 `regex:[unclosed` 准确返回 `400` 校验提示，保存新词条 `阶段六敏感热词` 后立即在模拟沙盒触发 **0ms Layer 1 实时拦截**；系统自检面板成功渲染 `v1.0.0` 及全部 7 项诊断与实时指标。
+  - **移动端 `390×844` 零溢出最终审计**：遍历全部 5 个主标签页及「配置」下 4 个子视图共 8 个页面状态、**2,853 个可见元素**，水平范围始终保持 `10px ~ 374px <= 390px`，**0 处横向溢出**（验收结束后已清理全部临时 E2E 测试配置并还原模板文件）。
+
+### 交付状态与后续可选演进方向
+- **Phase 0 ~ Phase 6 路线图 100% 闭环交付（v1.0.0）**，项目已具备直接开播与长期维护的完整工程基线。
+- 后续可选增强（超出 v1.0.0 必选范围）：按需为 Windows 后台被遮挡窗口评估 `PrintWindow` 采集扩展、引入多套自定义 Live2D 模型/人设卡一键切换管理，或按实际直播需求扩展更多平台弹幕适配器。
+
+---
+
 ## GitHub Pushlog 规范（每阶段结束必出）
 
 每个开发阶段结束时，除更新本日志与生成下一阶段提示词外，必须额外输出一段 **GitHub Pushlog**，严格遵循以下格式：

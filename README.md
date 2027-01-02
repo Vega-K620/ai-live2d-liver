@@ -2,7 +2,7 @@
 
 面向 **B站直播（OBS 单浏览器源）** 与 **本地模拟沙盒** 的高度自主 AI Live2D 主播框架。模型表演、舞台布景、科普白板、看屏解说、弹幕问答与暖场节奏均由 AI 自主驱动，人类仅需开关播或偶尔通过极简指挥台（支持手机局域网遥控）下达高层指令。
 
-> 当前状态：**Phase 5（Windows 屏幕/窗口采集与帧差节流视觉感知 + 导播 `set_vision_mode` 第 10 工具与视觉 REST/WS 接口 + `/stage` 防闪烁双缓冲「投影大屏」与纯透明双模式 + `/control` 看屏感知控制卡）已完成并验证通过**，下一阶段将进入 Phase 6（在线热配置编辑、长时间无人值守压测自愈、OBS 音频/画面开播指南与交付收口）。详细决策与阶段日志见 [`DEVLOG.md`](./DEVLOG.md) 与 [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)。
+> 当前状态：**v1.0.0 正式交付版 — Phase 0 ~ Phase 6 全部完成并通过全量回归与真实浏览器双端验收**（涵盖在线密钥脱敏热配置与人设/违禁词表 0ms 热生效、系统健康体检与长时间无人值守压测自愈、Vite `manualChunks` 零告警分包，以及完整 B站 OBS 实播指引）。开播配置与排障请直接查阅 [`docs/OBS_GUIDE.md`](./docs/OBS_GUIDE.md)，详细架构与全阶段日志见 [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) 与 [`DEVLOG.md`](./DEVLOG.md)。
 
 ---
 
@@ -81,7 +81,8 @@ ai-live2d-liver/
 │   └── live2dcubismcore.min.js
 ├── model_gemini/                      # [已有] Live2D 模型资源（物理 + 8 表情 + 五元音参数）
 ├── docs/
-│   └── ARCHITECTURE.md                # 技术规格蓝图（协议/工具/表结构/Live2D 映射）
+│   ├── ARCHITECTURE.md                # 技术规格蓝图（协议/工具/表结构/Live2D 映射）
+│   └── OBS_GUIDE.md                   # B站实播 OBS 双模式配置、独立音频防回声、手机遥控与排障指南
 ├── config/
 │   ├── config.example.yaml            # 完整配置模板（复制为 config.yaml 后生效）
 │   ├── personas/
@@ -130,8 +131,9 @@ ai-live2d-liver/
 
 启动后访问：
 - OBS 舞台：`http://localhost:5173/stage`（透明叠层模式：`http://localhost:5173/stage?transparent=1`，调试 HUD：`http://localhost:5173/stage?debug=1`）
-- 调试指挥台：`http://localhost:5173/control`（局域网手机使用终端打印的 `http://<LAN-IP>:5173/control` 访问）
-- 未创建 `config/config.yaml` 时，后端将自动回退读取 `config/config.example.yaml`。
+- 调试指挥台：`http://localhost:5173/control`（局域网手机使用终端打印的 `http://<LAN-IP>:5173/control` 访问，内置「热配置与体检」支持在线修改密钥/模型/人设/违禁词表并一键系统自检）
+- 未创建 `config/config.yaml` 时，后端将自动回退读取 `config/config.example.yaml`；在 `/control` 保存热配置后将自动原子生成 `config/config.yaml` 并保留 `.bak` 备份。
+- **B站实播完整指引**（OBS 双模式 Browser Source 参数、独立音频控制防回声、手机局域网防火墙放行、GPT-SoVITS 9 情绪参考音频清单与排障表）：详见 [`docs/OBS_GUIDE.md`](./docs/OBS_GUIDE.md)。
 
 ---
 
@@ -154,7 +156,7 @@ ai-live2d-liver/
 | **Phase 3** | 多槽位 LLM 适配 + 前台/导播双环路引擎 + 强合规三层风控与预算限流 + 联网搜索 + SQLite 持久记忆 | ✅ 已完成 |
 | **Phase 4** | `/control` 极简指挥台（含手机局域网遥控与模拟沙盒）+ B站 Web/OpenLive 全事件双适配与优先级调度 | ✅ 已完成 |
 | **Phase 5** | Windows 屏幕/窗口采集 + 帧差节流视觉感知 + 舞台内置「投影大屏」与纯透明双模式 | ✅ 已完成 |
-| **Phase 6** | 在线热配置编辑、长时间无人值守压测自愈、OBS 音频/画面开播指南与交付收口 | 🔜 下一阶段 |
+| **Phase 6** | 在线热配置编辑与人设/违禁词表 0ms 热生效、系统自检与长跑压测自愈、前端 `manualChunks` 分包优化、[`docs/OBS_GUIDE.md`](./docs/OBS_GUIDE.md) 完整开播指南与 v1.0.0 交付收口 | ✅ 已完成 |
 
 ---
 

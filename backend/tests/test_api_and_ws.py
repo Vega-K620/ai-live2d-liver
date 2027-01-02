@@ -533,7 +533,7 @@ def test_phase4_danmaku_rest_ws_and_sandbox_batch(tmp_path: Path) -> None:
     with TestClient(app) as client:
         # 1. Health & Danmaku initial status
         health = client.get("/api/health").json()
-        assert health["version"] == "0.5.0"
+        assert health["version"] == "1.0.0"
         assert health["danmaku"]["mode"] == "sandbox"
         assert health["danmaku"]["protocol"] == "sandbox"
         assert health["danmaku"]["status"] == "connected"
@@ -594,7 +594,7 @@ def test_phase4_danmaku_rest_ws_and_sandbox_batch(tmp_path: Path) -> None:
             _ = ws_control.receive_json()  # stage.snapshot
             tel = ws_control.receive_json()
             assert tel["type"] == "control.telemetry"
-            assert tel["payload"]["phase"] == "phase5_vision_projection"
+            assert tel["payload"]["phase"] == "phase6_v1_release"
             assert tel["payload"]["danmaku"]["mode"] == "sandbox"
             assert "secret_cookie_val" not in str(tel)
 
@@ -713,7 +713,7 @@ def test_phase5_vision_rest_ws_and_director_tool(tmp_path: Path) -> None:
     with TestClient(app) as client:
         # 1. Health & /api/vision/status + /api/vision/sources
         health = client.get("/api/health").json()
-        assert health["version"] == "0.5.0"
+        assert health["version"] == "1.0.0"
         assert health["vision"]["enabled"] is False
         assert health["vision"]["mode"] == "projection"
 
@@ -795,4 +795,158 @@ def test_phase5_vision_rest_ws_and_director_tool(tmp_path: Path) -> None:
             final_state = client.get("/api/stage/state").json()
             assert final_state["transparent"] is False
             assert final_state["vision"]["visible"] is False
+
+
+def test_phase6_hot_reload_config_persona_blocklist_and_diagnostics(tmp_path: Path) -> None:
+    import shutil
+
+    # Create isolated project root copying config templates so real repo config/ is never touched
+    iso_root = tmp_path / "workspace"
+    (iso_root / "config" / "personas").mkdir(parents=True, exist_ok=True)
+    (iso_root / "config" / "safety").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(PROJECT_ROOT / "config" / "config.example.yaml", iso_root / "config" / "config.example.yaml")
+    shutil.copy2(
+        PROJECT_ROOT / "config" / "personas" / "geek_girl.yaml",
+        iso_root / "config" / "personas" / "geek_girl.yaml",
+    )
+    shutil.copy2(
+        PROJECT_ROOT / "config" / "safety" / "blocklist.example.txt",
+        iso_root / "config" / "safety" / "blocklist.example.txt",
+    )
+
+    app = create_app(
+        config_path=iso_root / "config" / "config.yaml",
+        project_root=iso_root,
+        memory_db_path=tmp_path / "phase6_memory.db",
+    )
+
+    with TestClient(app) as client:
+        # 1. Editable config GET masks secrets & reports fallback initially
+        cfg_resp = client.get("/api/config/editable")
+        assert cfg_resp.status_code == 200
+        cfg_data = cfg_resp.json()
+        assert cfg_data["using_example_fallback"] is True
+        assert "api_key" not in cfg_data["llm"]["providers"]["openai_compat"]
+        assert cfg_data["llm"]["providers"]["openai_compat"]["api_key_configured"] is False
+
+        # 2. PUT config with secret + slot/budget/autonomy updates -> persists config.yaml & hot-reloads
+        put_resp = client.put(
+            "/api/config/editable",
+            json={
+                "llm": {
+                    "providers": {
+                        "openai_compat": {
+                            "type": "openai_compatible",
+                            "base_url": "https://api.deepseek.com/v1",
+                            "api_key": "sk-phase6-secret-9876",
+                        }
+                    },
+                    "slots": {
+                        "performer": {
+                            "provider": "openai_compat",
+                            "model": "deepseek-reasoner",
+                            "temperature": 0.65,
+                            "max_tokens": 512,
+                        }
+                    },
+                },
+                "autonomy": {
+                    "director_interval_sec": 42,
+                    "dead_air_sec": 25,
+                },
+                "safety": {
+                    "budget": {
+                        "max_performer_calls_per_hour": 180,
+                    }
+                },
+            },
+        )
+        assert put_resp.status_code == 200
+        put_data = put_resp.json()
+        assert put_data["ok"] is True
+        assert "sk-phase6-secret-9876" not in str(put_data)
+        assert put_data["config"]["llm"]["providers"]["openai_compat"]["api_key_configured"] is True
+        assert put_data["config"]["llm"]["providers"]["openai_compat"]["api_key_masked"].endswith("9876")
+        assert put_data["config"]["llm"]["slots"]["performer"]["model"] == "deepseek-reasoner"
+        assert (iso_root / "config" / "config.yaml").is_file()
+
+        # Verify live hot-reload took effect in Brain / Budget / LLM
+        brain_status = client.get("/api/brain/status").json()
+        assert brain_status["budget"]["slots"]["performer"]["limit"] == 180
+        assert brain_status["llm_slots"]["performer"]["model"] == "deepseek-reasoner"
+        assert brain_status["llm_slots"]["performer"]["configured"] is True
+
+        # Re-saving with empty/masked api_key preserves original secret
+        put_resp2 = client.put(
+            "/api/config/editable",
+            json={
+                "llm": {
+                    "providers": {
+                        "openai_compat": {
+                            "api_key": "••••9876",
+                        }
+                    }
+                }
+            },
+        )
+        assert put_resp2.status_code == 200
+        assert put_resp2.json()["config"]["llm"]["providers"]["openai_compat"]["api_key_configured"] is True
+        assert put_resp2.json()["config"]["llm"]["providers"]["openai_compat"]["api_key_masked"].endswith("9876")
+
+        # 3. Persona GET & PUT hot-updates active persona & /api/config/summary
+        persona_get = client.get("/api/config/persona")
+        assert persona_get.status_code == 200
+        assert persona_get.json()["name"] == "小星"
+
+        persona_put = client.put(
+            "/api/config/persona",
+            json={
+                "name": "小星 v1.0",
+                "role_title": "全自主极客科普虚拟主播 (正式版)",
+                "default_topics": ["大模型推理优化", "量子纠错最新进展"],
+            },
+        )
+        assert persona_put.status_code == 200
+        assert persona_put.json()["persona"]["name"] == "小星 v1.0"
+        assert client.get("/api/config/summary").json()["persona"]["name"] == "小星 v1.0"
+
+        # 4. Blocklist GET & PUT (invalid regex -> 400; valid word -> 0ms live block in sandbox!)
+        bl_get = client.get("/api/config/blocklist")
+        assert bl_get.status_code == 200
+        assert bl_get.json()["using_example_fallback"] is True
+
+        bad_bl = client.put("/api/config/blocklist", json={"content": "regex:[unclosed"})
+        assert bad_bl.status_code == 400
+
+        new_bl = bl_get.json()["content"].rstrip() + "\n测试热词禁止项\nregex:(?i)phase6_forbidden_\\d+\n"
+        ok_bl = client.put("/api/config/blocklist", json={"content": new_bl})
+        assert ok_bl.status_code == 200
+        assert ok_bl.json()["blocklist"]["using_example_fallback"] is False
+        assert (iso_root / "config" / "safety" / "blocklist.txt").is_file()
+
+        # Verify 0ms hot-reload block via /api/sandbox/emit
+        blocked_resp = client.post(
+            "/api/sandbox/emit",
+            json={
+                "event_type": "danmaku",
+                "user_id": "u_hot",
+                "username": "热更测试员",
+                "content": "这句话包含 测试热词禁止项 应该秒拦截",
+            },
+        )
+        assert blocked_resp.status_code == 200
+        assert blocked_resp.json()["blocked"] is True
+        assert blocked_resp.json()["accepted"] is False
+
+        # 5. System Diagnostics endpoint returns full SystemHealthReport
+        diag_resp = client.get("/api/system/diagnostics")
+        assert diag_resp.status_code == 200
+        diag = diag_resp.json()
+        assert diag["version"] == "1.0.0"
+        assert diag["status"] in {"ok", "warn", "error"}
+        assert len(diag["checks"]) >= 7
+        assert "tts_cache_count" in diag["metrics"]
+        assert "blocklist_rule_count" in diag["metrics"]
+        assert diag["metrics"]["blocklist_rule_count"] >= 2
+        assert "sk-phase6-secret-9876" not in str(diag)
 
